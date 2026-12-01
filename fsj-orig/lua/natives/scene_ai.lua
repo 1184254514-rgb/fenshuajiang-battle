@@ -24,6 +24,18 @@ local SEARCH_DEPTH = 8
 local TRAIL_LIMIT = 160
 local ROSTER_BUDGET = 32
 
+-- 1..8 段位 AI 难度调优表：1~2 档保持新手友好，3~8 档逐步提升反应、切线、抢地与抗压能力
+local TIER_TUNING = {
+	[1] = { thinkCap=760, turnCap=680, thinkMul=1.00, turnMul=1.00, encloseScale=1.00, expandScale=1.00, attackScale=1.00, atkCd={1400,2800}, homeCd={600,1200}, aggBonus=0.00, grace=10000, safeMul=1.00, opCutRange=0, instantThreat=false, defenceScale=1.00, searchExp=80,  searchDepth=8,  noise=1.80, bufMs=100 },
+	[2] = { thinkCap=560, turnCap=480, thinkMul=0.88, turnMul=0.85, encloseScale=1.10, expandScale=1.08, attackScale=1.10, atkCd={1000,2200}, homeCd={450,900},  aggBonus=0.10, grace=7000,  safeMul=0.75, opCutRange=1, instantThreat=false, defenceScale=1.05, searchExp=90,  searchDepth=8,  noise=1.40, bufMs=90  },
+	[3] = { thinkCap=340, turnCap=280, thinkMul=0.72, turnMul=0.68, encloseScale=1.22, expandScale=1.16, attackScale=1.25, atkCd={700,1500},  homeCd={300,650},  aggBonus=0.22, grace=4000,  safeMul=0.45, opCutRange=2, instantThreat=true,  defenceScale=1.20, searchExp=100, searchDepth=9,  noise=1.00, bufMs=75  },
+	[4] = { thinkCap=240, turnCap=200, thinkMul=0.58, turnMul=0.52, encloseScale=1.35, expandScale=1.25, attackScale=1.40, atkCd={500,1100},  homeCd={200,450},  aggBonus=0.35, grace=2500,  safeMul=0.25, opCutRange=3, instantThreat=true,  defenceScale=1.35, searchExp=115, searchDepth=10, noise=0.75, bufMs=65  },
+	[5] = { thinkCap=180, turnCap=150, thinkMul=0.45, turnMul=0.40, encloseScale=1.50, expandScale=1.35, attackScale=1.55, atkCd={360,800},   homeCd={140,320},  aggBonus=0.48, grace=1500,  safeMul=0.10, opCutRange=4, instantThreat=true,  defenceScale=1.55, searchExp=130, searchDepth=10, noise=0.55, bufMs=50  },
+	[6] = { thinkCap=130, turnCap=115, thinkMul=0.35, turnMul=0.32, encloseScale=1.70, expandScale=1.50, attackScale=1.70, atkCd={260,560},   homeCd={100,220},  aggBonus=0.60, grace=800,   safeMul=0.00, opCutRange=5, instantThreat=true,  defenceScale=1.75, searchExp=140, searchDepth=11, noise=0.40, bufMs=40  },
+	[7] = { thinkCap=95,  turnCap=88,  thinkMul=0.26, turnMul=0.24, encloseScale=1.92, expandScale=1.65, attackScale=1.90, atkCd={180,400},   homeCd={60,150},   aggBonus=0.75, grace=0,     safeMul=0.00, opCutRange=6, instantThreat=true,  defenceScale=2.00, searchExp=150, searchDepth=12, noise=0.30, bufMs=30  },
+	[8] = { thinkCap=70,  turnCap=68,  thinkMul=0.20, turnMul=0.19, encloseScale=2.15, expandScale=1.80, attackScale=2.15, atkCd={110,260},   homeCd={0,80},     aggBonus=0.90, grace=0,     safeMul=0.00, opCutRange=8, instantThreat=true,  defenceScale=2.25, searchExp=160, searchDepth=12, noise=0.20, bufMs=25  },
+}
+
 local floor, ceil = math.floor, math.ceil
 local min, max, abs, sqrt = math.min, math.max, math.abs, math.sqrt
 local random = math.random
@@ -191,11 +203,46 @@ local function move_speed()
 	return ok and max(1, number(value, 80)) or 80
 end
 
+local function high_speed()
+	local ok, value = pcall(function()
+		local constants = CSnakeConstant and CSnakeConstant:Inst()
+		return constants and constants:GetHighSpeed()
+	end)
+	return ok and max(80, number(value, 180)) or 180
+end
+
+local function get_tier(scene, w)
+	local explicit = scene and number(scene.__match_rank_tier)
+	if explicit then
+		return clamp(floor(explicit), 1, 8), true
+	end
+	local stars = w and w.stars or 0
+	if stars >= 65 then return 8, false
+	elseif stars >= 45 then return 7, false
+	elseif stars >= 30 then return 6, false
+	elseif stars >= 20 then return 5, false
+	elseif stars >= 12 then return 4, false
+	elseif stars >= 6 then return 3, false
+	elseif stars >= 3 then return 2, false
+	end
+	return 1, false
+end
+
+local function player_speed(w, p)
+	local sp
+	if SceneSim and type(SceneSim.a_move_speed) == "function" then
+		sp = SceneSim.a_move_speed(p)
+	elseif p and p.__speedup then
+		sp = max(w.speed, w.highSpeed or 180)
+	end
+	return max(40, number(sp, w.speed))
+end
+
 local function get_world(scene)
 	local w = worlds[scene]
 	if not w then
 		w = {
-			now = 0, speed = move_speed(), mode = 0, stars = 0,
+			now = 0, speed = move_speed(), highSpeed = high_speed(), mode = 0, stars = 0,
 			live = {}, present = {}, cursor = 1, tail = 0,
 		}
 		worlds[scene] = w
@@ -205,7 +252,7 @@ end
 
 function SceneAI.SetMatch(scene, mode, stars)
 	local w = get_world(scene)
-	w.mode = number(mode, 0) == 1 and 1 or 0
+	w.mode = number(mode, 0)
 	w.stars = max(0, number(stars, 0))
 end
 
@@ -268,7 +315,7 @@ local function cell(scene, x, y)
 	return y * scene.__W + x
 end
 
-local function protection(w, enemy)
+local function protection(w, enemy, s)
 	local stars = w.stars
 	local safe, grace
 	if stars <= 4 then
@@ -278,27 +325,59 @@ local function protection(w, enemy)
 	elseif stars <= 20 then
 		safe, grace = 800, 5000
 	else
-		return 0, 5000
+		safe, grace = 0, 5000
 	end
-	local kills = kill_counts[enemy]
-	if kills == nil then kills = max(0, number(enemy.__kills, 0)) end
-	safe = max(0, safe - floor(w.now / 5000) * 64 - kills * 32)
+	if safe > 0 then
+		local kills = kill_counts[enemy]
+		if kills == nil then kills = max(0, number(enemy.__kills, 0)) end
+		safe = max(0, safe - floor(w.now / 5000) * 64 - kills * 32)
+	end
+	if s and s.tune and (s.hasTier or stars > 0) then
+		grace = min(grace, s.tune.grace)
+		safe = floor(safe * s.tune.safeMul)
+	end
 	return safe, grace
+end
+
+local function is_hidden(scene, q)
+	if not q or not q.__skill_effects then return false end
+	local now = (scene and scene.__time) or 0
+	for _, m in ipairs(q.__skill_effects) do
+		if m.id == 12 and (m.expires or 0) > now then
+			return true
+		end
+	end
+	return false
 end
 
 local function attackable(scene, w, s, id)
 	local enemy = scene.__players[id]
 	if not enemy or not enemy.__alive or id == s.id then return false end
 	if enemy.__manor.manorID == s.mid then return false end
-	local safe, grace = protection(w, enemy)
+	if is_hidden(scene, enemy) then return false end
+	local safe, grace = protection(w, enemy, s)
 	return w.now >= grace and #enemy.__trail * NODE > safe
 end
 
 local function passable(scene, w, s, idx, allowed, cleared)
+	if ((scene.__c_itemFlags and scene.__c_itemFlags[idx] or 0) & 1) ~= 0 then
+		return false
+	end
 	local t = scene.__trail[idx] or 0
 	if t == 0 then return true end
 	if t == s.id then return cleared end
-	return t == allowed and attackable(scene, w, s, t)
+	if t == allowed then return attackable(scene, w, s, t) end
+	if s.tier and s.tier >= 3 then return attackable(scene, w, s, t) end
+	return false
+end
+
+local function is_step_blocked(scene, p, d)
+	if not DX[d] then return true end
+	local nx = floor(p.__x / NODE) + DX[d]
+	local ny = floor(p.__y / NODE) + DY[d]
+	local idx = cell(scene, nx, ny)
+	if not idx then return true end
+	return ((scene.__c_itemFlags and scene.__c_itemFlags[idx] or 0) & 1) ~= 0
 end
 
 local function can_turn(s)
@@ -354,6 +433,25 @@ local function nearest_home(scene, s, cx, cy)
 		end
 	end
 
+	if scene.__team_mode then
+		local W, H = scene.__W, scene.__H
+		local x0, x1 = max(0, cx - 6), min(W - 1, cx + 6)
+		local y0, y1 = max(0, cy - 6), min(H - 1, cy + 6)
+		local local_best
+		for yy = y0, y1 do
+			for xx = x0, x1 do
+				local idx = yy * W + xx
+				if scene.__owner[idx] == s.mid then
+					local d = abs(xx - cx) + abs(yy - cy)
+					if not distance or d < distance then
+						best, distance, local_best = idx, d, idx
+					end
+				end
+			end
+		end
+		if local_best then remember_home(s, local_best) end
+	end
+
 	-- Territory theft can invalidate all remembered anchors. Recover incrementally.
 	if not best then
 		local total = scene.__W * scene.__H
@@ -385,7 +483,8 @@ local function threatened(scene, w, s, p)
 	local radius2 = s.defence * s.defence
 	for _, enemy in ipairs(w.live) do
 		if enemy ~= p and enemy.__alive
-			and enemy.__manor.manorID ~= s.mid then
+			and enemy.__manor.manorID ~= s.mid
+			and not is_hidden(scene, enemy) then
 			for i = 1, n do
 				local idx = p.__trail[i]
 				if scene.__trail[idx] == s.id
@@ -488,11 +587,13 @@ local function search(scene, w, s, sx, sy, heading, kind, target,
 	best[start * 16 + heading] = 0
 	local created = 1
 
-	for _ = 1, SEARCH_EXPANSIONS do
+	local maxExp = (s and s.tune and s.tune.searchExp) or SEARCH_EXPANSIONS
+	local maxDepth = (s and s.tune and s.tune.searchDepth) or SEARCH_DEPTH
+	for _ = 1, maxExp do
 		if #heap == 0 then break end
 		local node = heap_pop(heap)
 		local key = (node.y * scene.__W + node.x) * 16 + node.d
-		if node.g <= (best[key] or math.huge) and node.depth < SEARCH_DEPTH then
+		if node.g <= (best[key] or math.huge) and node.depth < maxDepth then
 			for _, d in ipairs({ node.d, LEFT[node.d], RIGHT[node.d] }) do
 				local permitted = node.parent ~= nil or ready or d == heading
 				if permitted then
@@ -598,6 +699,30 @@ local function validate_loop(scene, w, s, sx, sy, points)
 	return nil
 end
 
+local function score_loop_area(scene, s, cx, cy, bx, by, ex, ey, rx, ry)
+	local minx = max(0, min(cx, bx, ex, rx))
+	local maxx = min(scene.__W - 1, max(cx, bx, ex, rx))
+	local miny = max(0, min(cy, by, ey, ry))
+	local maxy = min(scene.__H - 1, max(cy, by, ey, ry))
+	local spanx, spany = maxx - minx + 1, maxy - miny + 1
+	local stepx = max(1, ceil(spanx / 5))
+	local stepy = max(1, ceil(spany / 5))
+	local gain, samples = 0, 0
+	for y = miny, maxy, stepy do
+		for x = minx, maxx, stepx do
+			samples = samples + 1
+			local own = scene.__owner[y * scene.__W + x] or 0
+			if own == 0 then
+				gain = gain + 1.0
+			elseif own ~= s.mid then
+				gain = gain + 1.85
+			end
+		end
+	end
+	if samples == 0 then return 0 end
+	return (gain / samples) * (spanx * spany)
+end
+
 local function expansion(scene, w, s, p, cx, cy)
 	local radius = floor(s.expand / NODE)
 	local low = max(s.leg, ceil(s.cfg.encloseLo / NODE))
@@ -607,6 +732,8 @@ local function expansion(scene, w, s, p, cx, cy)
 
 	local bestPlan, bestScore, bestAnchor
 	local ready = can_turn(s)
+	local noiseMul = (s.tune and s.tune.noise) or 1.8
+	local multi = (s.tier or 1) >= 3
 	for _, d in ipairs(DIRECTIONS) do
 		if d ~= OPPOSITE[p.__dir] and (ready or d == p.__dir) then
 			local homeRun = 0
@@ -618,38 +745,60 @@ local function expansion(scene, w, s, p, cx, cy)
 			end
 
 			for _, side in ipairs({ LEFT[d], RIGHT[d] }) do
-				local width = random(low, high)
-				local depthMax = floor(sqrt(max(0, radius * radius - width * width)))
-				if depthMax >= s.leg then
-					local depth = random(max(s.leg, floor(depthMax * 0.6)), depthMax)
-					local reach = homeRun + depth
-					local bx, by = cx + DX[d] * reach, cy + DY[d] * reach
-					local ex, ey = bx + DX[side] * width, by + DY[side] * width
-					local rx, ry = cx + DX[side] * width, cy + DY[side] * width
-					local points = {
-						{ x = bx, y = by, d = d },
-						{ x = ex, y = ey, d = side },
-						{ x = rx, y = ry, d = OPPOSITE[d] },
-						{ x = cx, y = cy, d = OPPOSITE[side] },
+				local candidates
+				if multi then
+					local w1 = clamp(floor(high * 0.55), low, high)
+					local w2 = clamp(floor(high * 0.85), low, high)
+					local w3 = random(low, high)
+					candidates = {
+						{ w = w1, frac = 0.65 },
+						{ w = w2, frac = 0.85 },
+						{ w = w3, frac = nil },
 					}
-					local route, cost = validate_loop(scene, w, s, cx, cy, points)
-					if route then
-						local score = depth * width / max(1, cost)
-							+ random() * 1.8 + (d == p.__dir and 0.3 or 0)
-						for _, enemy in ipairs(w.live) do
-							if enemy ~= p and enemy.__alive then
-								local dx = enemy.__x / NODE - ex
-								local dy = enemy.__y / NODE - ey
-								if dx * dx + dy * dy < (s.defence / NODE + 2) ^ 2 then
-									score = score - 3
+				else
+					candidates = { { w = random(low, high), frac = nil } }
+				end
+				for _, cand in ipairs(candidates) do
+					local width = cand.w
+					local depthMax = floor(sqrt(max(0, radius * radius - width * width)))
+					if depthMax >= s.leg then
+						local minDepth = max(s.leg, floor(depthMax * 0.6))
+						local depth = cand.frac and clamp(floor(depthMax * cand.frac), minDepth, depthMax)
+							or random(minDepth, depthMax)
+						local reach = homeRun + depth
+						local bx, by = cx + DX[d] * reach, cy + DY[d] * reach
+						local ex, ey = bx + DX[side] * width, by + DY[side] * width
+						local rx, ry = cx + DX[side] * width, cy + DY[side] * width
+						local points = {
+							{ x = bx, y = by, d = d },
+							{ x = ex, y = ey, d = side },
+							{ x = rx, y = ry, d = OPPOSITE[d] },
+							{ x = cx, y = cy, d = OPPOSITE[side] },
+						}
+						local route, cost = validate_loop(scene, w, s, cx, cy, points)
+						if route then
+							local areaGain = multi and score_loop_area(scene, s, cx, cy, bx, by, ex, ey, rx, ry)
+								or (depth * width)
+							local score = areaGain / max(1, cost)
+								+ random() * noiseMul + (d == p.__dir and 0.3 or 0)
+							local dangerPenalty = (s.tier or 1) >= 6 and 4.5 or 3.5
+							for _, other in ipairs(w.live) do
+								if other ~= p and other.__alive and not is_hidden(scene, other) then
+									local dx = other.__x / NODE - ex
+									local dy = other.__y / NODE - ey
+									if other.__manor and other.__manor.manorID == s.mid then
+										if dx * dx + dy * dy < 36 then score = score - 1.2 end
+									elseif dx * dx + dy * dy < (s.defence / NODE + 2) ^ 2 then
+										score = score - dangerPenalty
+									end
 								end
 							end
-						end
-						if not bestScore or score > bestScore then
-							bestScore = score
-							bestPlan = { points = route, at = 1, kind = "expand" }
-							bestAnchor = cell(scene,
-								cx + DX[d] * homeRun, cy + DY[d] * homeRun)
+							if not bestScore or score > bestScore then
+								bestScore = score
+								bestPlan = { points = route, at = 1, kind = "expand" }
+								bestAnchor = cell(scene,
+									cx + DX[d] * homeRun, cy + DY[d] * homeRun)
+							end
 						end
 					end
 				end
@@ -695,7 +844,33 @@ local function attack_plan(scene, w, s, p, cx, cy, hx, hy)
 					local distance2 = dx * dx + dy * dy
 					if distance2 <= range2 then
 						local score = sqrt(distance2) / NODE
-							+ 0.2 * (abs(x - hx) + abs(y - hy))
+							+ 0.18 * (abs(x - hx) + abs(y - hy))
+						local enemy = scene.__players[id]
+						if enemy then
+							local elen = enemy.__trail and #enemy.__trail or 0
+							if elen >= 8 then score = score - 1.8 end
+							if (s.tier or 1) >= 5 and enemy == scene.m_pDirectorObj then
+								score = score - (s.tier >= 7 and 2.5 or 1.5)
+							end
+						end
+						if scene.__team_mode and enemy then
+							local threaten_r2 = (6 * NODE) ^ 2
+							local threatens_ally = false
+							for _, ally in ipairs(w.live) do
+								if ally ~= p and ally.__alive and ally.__manor and ally.__manor.manorID == s.mid
+									and ally.__trail and #ally.__trail > 0 then
+									for _, tidx in ipairs(ally.__trail) do
+										local ax, ay = (tidx % scene.__W + 0.5) * NODE, (tidx // scene.__W + 0.5) * NODE
+										if (enemy.__x - ax) ^ 2 + (enemy.__y - ay) ^ 2 <= threaten_r2 then
+											threatens_ally = true
+											break
+										end
+									end
+									if threatens_ally then break end
+								end
+							end
+							if threatens_ally then score = score - 3.0 end
+						end
 						if not bestScore or score < bestScore then
 							target, targetID, bestScore = idx, id, score
 						end
@@ -740,24 +915,40 @@ end
 
 local function new_state(scene, w, p)
 	local cfg = make_config(p)
+	local tier, hasTier = get_tier(scene, w)
+	local tune = TIER_TUNING[tier] or TIER_TUNING[1]
+	cfg.thinkLo = clamp(floor(cfg.thinkLo * tune.thinkMul), 20, tune.thinkCap)
+	cfg.thinkHi = clamp(floor(cfg.thinkHi * tune.thinkMul), cfg.thinkLo, tune.thinkCap)
+	cfg.changeDirLo = clamp(floor(cfg.changeDirLo * tune.turnMul), 16, tune.turnCap)
+	cfg.changeDirHi = clamp(floor(cfg.changeDirHi * tune.turnMul), cfg.changeDirLo, tune.turnCap)
+	cfg.encloseLo = clamp(floor(cfg.encloseLo * tune.encloseScale), 32, 1024)
+	cfg.encloseHi = clamp(floor(cfg.encloseHi * tune.encloseScale), cfg.encloseLo, 1280)
+
 	local s = {
 		cfg = cfg, id = p.__objectID, mid = p.__manor.manorID,
+		tier = tier, hasTier = hasTier, tune = tune,
 		now = 0, lastTurn = -1e12,
 		turnDelay = sample(cfg.changeDirLo, cfg.changeDirHi),
-		nextThink = 0, nextAttack = sample(900, 2200),
-		expand = sample(cfg.expandLo, cfg.expandHi),
-		attack = sample(cfg.attackLo, cfg.attackHi),
-		defence = sample(cfg.defenceLo, cfg.defenceHi),
-		operation = sample(cfg.operationLo, cfg.operationHi),
+		nextThink = 0, nextAttack = sample(tune.atkCd[1], tune.atkCd[2]),
+		expand = clamp(sample(cfg.expandLo, cfg.expandHi) * tune.expandScale, 64, 1400),
+		attack = clamp(sample(cfg.attackLo, cfg.attackHi) * tune.attackScale, 40, 760),
+		defence = clamp(sample(cfg.defenceLo, cfg.defenceHi) * tune.defenceScale, 40, 280),
+		operation = max(sample(cfg.operationLo, cfg.operationHi), 80 + (tier - 1) * 40),
 		rhythm = sample(cfg.rhythmLo, cfg.rhythmHi),
 		homes = {}, homeScan = 0, aimBias = 0,
 	}
-	-- One extra cell absorbs frame quantization and imperfect turn placement.
-	s.leg = max(2, ceil(w.speed * cfg.changeDirHi / (1000 * NODE)) + 1)
+	-- 6~8 档采用单格敏捷转弯；中低档保留安全转弯余量
+	if tier >= 6 then
+		s.leg = 1
+	elseif tier >= 4 then
+		s.leg = clamp(ceil(w.speed * cfg.changeDirHi / (1000 * NODE)), 1, 2)
+	else
+		s.leg = max(2, ceil(w.speed * cfg.changeDirHi / (1000 * NODE)) + 1)
+	end
 	s.maxTrail = min(TRAIL_LIMIT, max(s.leg * 6,
 		ceil((2 * (s.expand + cfg.encloseHi) + 2 * s.operation) / NODE)))
 	s.maxOutsideMs = max(4000,
-		2 * (s.expand + cfg.encloseHi) / w.speed * 1000 + cfg.thinkHi * 2)
+		2 * (s.expand + cfg.encloseHi) / max(w.speed, 80) * 1000 + cfg.thinkHi * 2)
 	states[p] = s
 	return s
 end
@@ -801,13 +992,15 @@ end
 
 local function required_distance(w, s, p, d, dt)
 	local hold = d == p.__dir and remaining_lock(s) or s.cfg.changeDirHi
-	-- NativeTickUpdate caps movement frames at 100 ms.
-	return w.speed * (max(dt, hold) + 100) / 1000
+	local buf = (s.tune and s.tune.bufMs) or 100
+	local spd = player_speed(w, p)
+	return spd * (max(dt, hold) + buf) / 1000
 end
 
 local function fallback_direction(scene, w, s, p, outside, dt)
 	local bestDir, bestScore
 	local allowed = s.plan and s.plan.allowed
+	-- Tier 1: full required-distance safety probe
 	for _, d in ipairs({ p.__dir, LEFT[p.__dir], RIGHT[p.__dir] }) do
 		local required = required_distance(w, s, p, d, dt)
 		local clear = probe(scene, w, s, p, d, required, allowed)
@@ -825,7 +1018,123 @@ local function fallback_direction(scene, w, s, p, outside, dt)
 			end
 		end
 	end
-	return bestDir
+	if bestDir then return bestDir end
+
+	-- Tier 2: 1-cell safe probe without hitting walls/obstacles or own uncleared trail
+	local cx, cy = floor(p.__x / NODE), floor(p.__y / NODE)
+	for _, d in ipairs({ LEFT[p.__dir], RIGHT[p.__dir], p.__dir }) do
+		if not is_step_blocked(scene, p, d) then
+			local nx, ny = cx + DX[d], cy + DY[d]
+			local nidx = cell(scene, nx, ny)
+			if nidx then
+				local owned_next = scene.__owner[nidx] == s.mid
+				if (scene.__trail[nidx] or 0) ~= s.id or owned_next then
+					local score = (owned_next and 10 or 0) + (d ~= p.__dir and 0.5 or 0)
+					if s.hx then
+						score = score - (abs(nx - s.hx) + abs(ny - s.hy)) * 0.5
+					end
+					if not bestScore or score > bestScore then
+						bestScore, bestDir = score, d
+					end
+				end
+			end
+		end
+	end
+	if bestDir then return bestDir end
+
+	-- Tier 3: emergency escape so AI never stalls in place
+	for _, d in ipairs({ LEFT[p.__dir], RIGHT[p.__dir], p.__dir, OPPOSITE[p.__dir] }) do
+		if not is_step_blocked(scene, p, d) then
+			local nidx = cell(scene, cx + DX[d], cy + DY[d])
+			if nidx and ((scene.__trail[nidx] or 0) ~= s.id or scene.__owner[nidx] == s.mid) then
+				return d
+			end
+		end
+	end
+	for _, d in ipairs({ LEFT[p.__dir], RIGHT[p.__dir], p.__dir, OPPOSITE[p.__dir] }) do
+		if not is_step_blocked(scene, p, d) then
+			return d
+		end
+	end
+	return nil
+end
+
+-- 机会主义切线/护盾强杀探测：无需等待定时攻击决策，发现近距离可切敌线或护盾可撞目标立即转向斩杀
+local function opportunistic_cut_dir(scene, w, s, p, cx, cy, outside, count)
+	local range = s.tune and s.tune.opCutRange or 0
+	if range <= 0 then return nil, nil end
+
+	local bestDir, bestTargetID, bestScore
+	local limit = (outside and count > s.maxTrail * 0.72) and min(2, range) or range
+	for _, d in ipairs({ p.__dir, LEFT[p.__dir], RIGHT[p.__dir] }) do
+		local cleared = not outside
+		for k = 1, limit do
+			local nx, ny = cx + DX[d] * k, cy + DY[d] * k
+			local idx = cell(scene, nx, ny)
+			if not idx then break end
+			if ((scene.__c_itemFlags and scene.__c_itemFlags[idx] or 0) & 1) ~= 0 then break end
+			local owned = scene.__owner[idx] == s.mid
+			local t = scene.__trail[idx] or 0
+			if t == s.id and not (cleared or owned) then break end
+			if owned then cleared = true end
+			if t ~= 0 and t ~= s.id and attackable(scene, w, s, t) then
+				-- 确保切线后至少有 1 步直行或左右转弯空间，不直接撞墙/撞自己拖尾
+				local safeExit = owned
+				if not safeExit then
+					local fx, fy = nx + DX[d], ny + DY[d]
+					local fidx = cell(scene, fx, fy)
+					if fidx and passable(scene, w, s, fidx, t, cleared) then
+						safeExit = true
+					else
+						for _, sd in ipairs({ LEFT[d], RIGHT[d] }) do
+							local sidx = cell(scene, nx + DX[sd], ny + DY[sd])
+							if sidx and passable(scene, w, s, sidx, t, cleared) then
+								safeExit = true
+								break
+							end
+						end
+					end
+				end
+				if safeExit then
+					local enemy = scene.__players[t]
+					local elen = (enemy and enemy.__trail and #enemy.__trail) or 0
+					local score = 100 - k * 10 + (d == p.__dir and 2 or 0) + min(10, elen * 0.5)
+					if not bestScore or score > bestScore then
+						bestScore, bestDir, bestTargetID = score, d, t
+					end
+				end
+				break
+			end
+		end
+	end
+	if bestDir then return bestDir, bestTargetID end
+
+	-- 护盾期间主动撞击附近无盾敌人头部
+	local shield = p.GetSimple32Property and p:GetSimple32Property(9) or 0
+	if shield > 0 then
+		for _, d in ipairs({ p.__dir, LEFT[p.__dir], RIGHT[p.__dir] }) do
+			local cleared = not outside
+			for k = 1, 4 do
+				local nx, ny = cx + DX[d] * k, cy + DY[d] * k
+				local idx = cell(scene, nx, ny)
+				if not idx or not passable(scene, w, s, idx, nil, cleared) then break end
+				if scene.__owner[idx] == s.mid then cleared = true end
+				for _, enemy in ipairs(w.live) do
+					if enemy ~= p and enemy.__alive and enemy.__manor and enemy.__manor.manorID ~= s.mid
+						and not is_hidden(scene, enemy) then
+						local eshield = enemy.GetSimple32Property and enemy:GetSimple32Property(9) or 0
+						if eshield < shield then
+							local ex, ey = floor((enemy.__x or 0) / NODE), floor((enemy.__y or 0) / NODE)
+							if abs(ex - nx) + abs(ey - ny) <= 1 then
+								return d, nil
+							end
+						end
+					end
+				end
+			end
+		end
+	end
+	return nil, nil
 end
 
 function SceneAI.Think(scene, p, dtMs)
@@ -845,8 +1154,9 @@ function SceneAI.Think(scene, p, dtMs)
 
 	local dt = max(0, number(dtMs, 0))
 	local w = update_world(scene, p, dt)
+	local current_tier = get_tier(scene, w)
 	local s = states[p]
-	if not s or s.mid ~= p.__manor.manorID or s.scene ~= scene then
+	if not s or s.mid ~= p.__manor.manorID or s.scene ~= scene or s.tier ~= current_tier then
 		s = new_state(scene, w, p)
 		s.scene = scene
 	end
@@ -857,13 +1167,14 @@ function SceneAI.Think(scene, p, dtMs)
 	if not idx then return end
 	local count = #p.__trail
 	local outside = scene.__owner[idx] ~= s.mid or count > 0
+	local spd = player_speed(w, p)
 
 	if outside then
 		s.outAt = s.outAt or s.now
 	else
 		if s.outAt then
 			s.outAt, s.plan, s.returning = nil, nil, false
-			s.nextAttack = max(s.nextAttack, s.now + sample(600, 1400))
+			s.nextAttack = max(s.nextAttack, s.now + sample(s.tune.homeCd[1], s.tune.homeCd[2]))
 		end
 		remember_home(s, idx)
 		s.hx, s.hy = cx, cy
@@ -881,15 +1192,30 @@ function SceneAI.Think(scene, p, dtMs)
 		end
 	end
 
+	local is_threatened = outside and count > 0 and threatened(scene, w, s, p)
+	p.__ai_threatened = is_threatened
+	if is_threatened and s.tune.instantThreat then
+		s.returning = true
+		if not s.plan or s.plan.kind ~= "home" then
+			local hx, hy = s.hx, s.hy
+			if not hx then
+				hx, hy = nearest_home(scene, s, cx, cy)
+				s.hx, s.hy = hx, hy
+			end
+			local ret = return_plan(scene, w, s, p, cx, cy, hx, hy)
+			if ret then s.plan = ret end
+		end
+	end
+
 	if s.now >= s.nextThink then
 		s.nextThink = s.now + sample(s.cfg.thinkLo, s.cfg.thinkHi)
 		local hx, hy, homeDistance = nearest_home(scene, s, cx, cy)
 		s.hx, s.hy = hx, hy
 
 		if outside then
-			local returnMs = (homeDistance or s.maxTrail) * NODE / w.speed * 1000
+			local returnMs = (homeDistance or s.maxTrail) * NODE / spd * 1000
 				+ 2 * s.cfg.changeDirHi
-			if threatened(scene, w, s, p)
+			if is_threatened
 				or count >= s.maxTrail - s.leg * 2
 				or s.now - s.outAt + returnMs >= s.maxOutsideMs then
 				s.returning = true
@@ -914,12 +1240,16 @@ function SceneAI.Think(scene, p, dtMs)
 				s.plan = return_plan(scene, w, s, p, cx, cy, hx, hy)
 			end
 		else
-			if s.now >= s.nextAttack then
+			local can_try_attack = not outside or (s.tier >= 4 and count * NODE <= s.operation)
+			if can_try_attack and s.now >= s.nextAttack then
 				local aggression = s.cfg.type == 3 and 0.75
 					or s.cfg.type == 2 and 0.55
 					or s.cfg.type == 101 and 0.60 or 0.28
-				aggression = aggression / (1 + s.rhythm * 0.15)
-				s.nextAttack = s.now + sample(1200, 3000) + s.rhythm * 180
+				if s.tier < 5 then
+					aggression = aggression / (1 + s.rhythm * 0.15)
+				end
+				aggression = clamp(aggression + s.tune.aggBonus, 0.15, 0.98)
+				s.nextAttack = s.now + sample(s.tune.atkCd[1], s.tune.atkCd[2])
 				if random() < aggression then
 					local attack = attack_plan(scene, w, s, p, cx, cy, hx, hy)
 					if attack then s.plan = attack end
@@ -931,12 +1261,27 @@ function SceneAI.Think(scene, p, dtMs)
 		end
 	end
 
-	local wanted = follow_plan(s, p, cx, cy, w.speed * dt / 1000)
+	local stuck = is_step_blocked(scene, p, p.__dir)
+		or (p.__a_motion_speed ~= nil and p.__a_motion_speed <= 0)
+
+	local wanted = follow_plan(s, p, cx, cy, spd * dt / 1000)
 	local allowed = s.plan and s.plan.allowed
+	local shield = p.GetSimple32Property and p:GetSimple32Property(9) or 0
+	local op_dir, op_target_id
+	if can_turn(s) and not stuck and (not is_threatened or shield > 0) then
+		op_dir, op_target_id = opportunistic_cut_dir(scene, w, s, p, cx, cy, outside, count)
+	end
+	if op_dir then
+		wanted = op_dir
+		if op_target_id then allowed = op_target_id end
+		if op_dir ~= p.__dir then s.plan = nil end
+	end
+	p.__ai_returning = s.returning == true
+	p.__ai_attacking = (op_dir ~= nil) or (s.plan and s.plan.kind == "attack") == true
 
 	-- Safety is checked every frame; expensive sensing/planning uses ThinkInterval.
-	-- No emergency turn bypasses ChangeDirInterval.
-	if not can_turn(s) then
+	-- Bypass ChangeDirInterval only when the AI would otherwise stall at a wall/barrier.
+	if not can_turn(s) and not stuck then
 		if not probe(scene, w, s, p, p.__dir,
 			required_distance(w, s, p, p.__dir, dt), allowed) then
 			s.plan = nil
@@ -946,7 +1291,7 @@ function SceneAI.Think(scene, p, dtMs)
 	end
 
 	local chosen
-	if wanted and wanted ~= OPPOSITE[p.__dir]
+	if not stuck and wanted and wanted ~= OPPOSITE[p.__dir]
 		and probe(scene, w, s, p, wanted,
 			required_distance(w, s, p, wanted, dt), allowed) then
 		chosen = wanted
@@ -957,13 +1302,17 @@ function SceneAI.Think(scene, p, dtMs)
 		chosen = fallback_direction(scene, w, s, p, outside, dt)
 	end
 
-	if chosen and chosen ~= p.__dir and chosen ~= OPPOSITE[p.__dir] then
+	if chosen and chosen ~= p.__dir and (chosen ~= OPPOSITE[p.__dir] or stuck) then
+		local prev_dir = p.__dir
 		p:SetDirection(chosen)
+		if p.__dir ~= chosen and stuck then
+			p.__dir = chosen
+		end
 		if p.__dir == chosen then
 			s.lastTurn = s.now
 			s.turnDelay = sample(s.cfg.changeDirLo, s.cfg.changeDirHi)
-			s.aimBias = sample(-1, 1) * min(2, s.rhythm)
-		else
+			s.aimBias = (s.tier >= 6) and 0 or (sample(-1, 1) * min(2, s.rhythm))
+		elseif prev_dir == p.__dir then
 			s.plan = nil
 		end
 	end

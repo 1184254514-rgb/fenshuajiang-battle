@@ -484,8 +484,17 @@ func take_finished_music() -> int:
 	return int(_finished_music.pop_front()) if not _finished_music.is_empty() else 0
 
 
+func _is_ignored_scene_view(node: Node) -> bool:
+	return node == null or bool(node.get_meta("ignore_audio_host", false)) or node.name == "PreviewSceneView3D"
+
+
+func bind_scene_view(view: SceneView) -> void:
+	if not _is_ignored_scene_view(view):
+		_watch_scene_view(view)
+
+
 func _find_scene_view(node: Node) -> bool:
-	if node is SceneView:
+	if node is SceneView and not _is_ignored_scene_view(node):
 		_watch_scene_view(node as SceneView)
 		return true
 	for child in node.get_children():
@@ -495,7 +504,7 @@ func _find_scene_view(node: Node) -> bool:
 
 
 func _on_node_added(node: Node) -> void:
-	if node is SceneView:
+	if node is SceneView and not _is_ignored_scene_view(node):
 		_watch_scene_view(node as SceneView)
 
 

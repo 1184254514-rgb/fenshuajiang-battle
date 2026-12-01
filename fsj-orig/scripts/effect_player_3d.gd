@@ -20,6 +20,7 @@ var units_per_engine: float = 1.0 / 64.0
 var attached_model: Node3D = null   # character model whose Skeleton3D bones units attach to (bone_name), Claude
 
 static var _cam_cache_frame: int = -1
+static var _cam_cache_vp: int = 0
 static var _cam_cache_basis: Basis = Basis.IDENTITY
 static var _cam_cache_pos: Vector3 = Vector3.ZERO
 static var _cam_cache_valid: bool = false
@@ -102,9 +103,12 @@ func _context() -> Dictionary:
 		Vector3.ZERO
 	)
 	var frame: int = Engine.get_process_frames()
-	if frame != _cam_cache_frame:
+	var vp: Viewport = get_viewport()
+	var vp_id: int = vp.get_instance_id() if vp != null else 0
+	if frame != _cam_cache_frame or vp_id != _cam_cache_vp:
 		_cam_cache_frame = frame
-		var camera: Camera3D = get_viewport().get_camera_3d()
+		_cam_cache_vp = vp_id
+		var camera: Camera3D = vp.get_camera_3d() if vp != null else null
 		if is_instance_valid(camera):
 			_cam_cache_valid = true
 			_cam_cache_basis = camera.global_transform.basis.orthonormalized()
@@ -125,9 +129,12 @@ func _update_effect(delta: float) -> void:
 	if _simulation == null:
 		return
 	var frame: int = Engine.get_process_frames()
-	if frame != _cam_cache_frame:
+	var vp: Viewport = get_viewport()
+	var vp_id: int = vp.get_instance_id() if vp != null else 0
+	if frame != _cam_cache_frame or vp_id != _cam_cache_vp:
 		_cam_cache_frame = frame
-		var camera: Camera3D = get_viewport().get_camera_3d()
+		_cam_cache_vp = vp_id
+		var camera: Camera3D = vp.get_camera_3d() if vp != null else null
 		if is_instance_valid(camera):
 			_cam_cache_valid = true
 			_cam_cache_basis = camera.global_transform.basis.orthonormalized()

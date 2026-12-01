@@ -1009,8 +1009,16 @@ class UnitRuntime extends Node:
 			_batch_material = ShaderMaterial.new()
 			_batch_material.render_priority = clampi(index, -128, 127)
 			_tex_bound = false
+		var mode: String = EffectUnitsTrail._blend_name(_c_blend, _overrides)
+		if (
+			mode == "mix"
+			and type_name == "CGeometryProp"
+			and not properties.has("shape")
+			and properties.get("mesh", {}).is_empty()
+		):
+			mode = "add"
 		var target_shader: Shader = EffectUnitsTrail._shader(
-			world, EffectUnitsTrail._blend_name(_c_blend, _overrides), _c_depth, false
+			world, mode, _c_depth, false
 		)
 		if _last_shader != target_shader:
 			_batch_material.shader = target_shader
@@ -1700,13 +1708,22 @@ class UnitRuntime extends Node:
 		# channel 4 (+e4/+e8) is height or plane half-depth;
 		# channel 5 (+ec/+f0) is top radius or ring inner radius.
 		# Supplying `mesh` or u1_geometry bypasses these shape assumptions.
-		var shape: String = str(properties.get("shape", "plane")).to_lower()
-		if shape not in ["plane", "cylinder", "ring"]:
-			_warn("shape", "Unknown geometry shape; supply a named shape or decoded mesh.")
-			return
 		var a: float = _range_value("radius", 0xf4, 3, _percent, 1.0, 1.0)
 		var b: float = _range_value("height", 0xe4, 4, _percent, 1.0, 1.0)
 		var c: float = _range_value("inner_radius", 0xec, 5, _percent, 1.0, 1.0)
+		var shape: String
+		if properties.has("shape"):
+			shape = str(properties.get("shape", "plane")).to_lower()
+			if shape not in ["plane", "cylinder", "ring"]:
+				_warn("shape", "Unknown geometry shape; supply a named shape or decoded mesh.")
+				return
+		else:
+			if b > 0.01 and a > 0.01:
+				shape = "cylinder"
+			elif a > 0.01:
+				shape = "ring"
+			else:
+				return
 		var columns: int = maxi(1, int(properties.get("segments", 64 if shape != "plane" else 1)))
 		var rows: int = maxi(1, int(properties.get("rows", 1)))
 
@@ -1924,8 +1941,10 @@ class UnitRuntime extends Node:
 					texture = original.albedo_texture
 			elif original is ShaderMaterial:
 				_warn("imported_shader", "Use u1_mesh_material to preserve an imported custom shader.")
+			if texture == null:
+				continue
 			material.set_shader_parameter(
-				"image_texture", EffectUnitsTrail._white() if texture == null else texture
+				"image_texture", texture
 			)
 			material.set_shader_parameter("effect_tint", Color(style["tint"]) * base_color)
 			material.set_shader_parameter("effect_add", style["add"])

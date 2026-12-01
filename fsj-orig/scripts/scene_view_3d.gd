@@ -33,6 +33,7 @@ const LINE_FADE := FADE_OUT
 
 @export var block_ai_is_jump := true
 @export_range(0, 10000, 1) var block_jump_ratio := 3800
+var preview_time_scale: float = 1.0
 @export var block_move_radius_px := 48.0
 @export var block_light_direction_engine := Vector3(0.0, -10.0, 3.0)
 
@@ -91,6 +92,8 @@ var _known_player_colours: Dictionary = {}
 # Manor IDs are persistent ownership identities, independent of the reusable colour slot.
 var _manor_colours: Dictionary = {}
 var _player_skill_states: Dictionary = {}
+var _skill_vfx: Array = []
+var _fx_sub_names: Dictionary = {}
 
 var _shadow_image: Image
 var _shadow_texture: ImageTexture
@@ -306,6 +309,8 @@ func begin_scene(w: int, h: int) -> void:
 	network_replica = false
 	super.begin_scene(w, h)
 	_scene_start_ms = Time.get_ticks_msec()
+	_skill_vfx.clear()
+	_flies.clear()
 	if world != null:
 		world.queue_free()
 	world = Node3D.new()
@@ -408,6 +413,14 @@ func _make_block_field(w: int, h: int) -> void:
 	_known_player_colours.clear()
 	_manor_colours.clear()
 	_player_skill_states.clear()
+	_skill_vfx.clear()
+	killer_mark_id = -1
+	killer_spectating = false
+	_killer_mark_node = null
+	_killer_mark_ring = null
+	_killer_mark_beacon = null
+	_killer_mark_age = 0.0
+	_flies.clear()
 	_trail_fade_order = 0
 	_trail_fade_frame = -1
 	_press_dirty = true
@@ -710,6 +723,7 @@ func end_scene() -> void:
 	super.end_scene()
 	items.clear()
 	_popups.clear()
+	_flies.clear()
 	if world != null:
 		world.queue_free()
 		world = null
@@ -735,6 +749,13 @@ func end_scene() -> void:
 	_known_player_colours.clear()
 	_manor_colours.clear()
 	_player_skill_states.clear()
+	_skill_vfx.clear()
+	killer_mark_id = -1
+	killer_spectating = false
+	_killer_mark_node = null
+	_killer_mark_ring = null
+	_killer_mark_beacon = null
+	_killer_mark_age = 0.0
 
 
 func set_cell_valuation(idx: int, grade: int) -> void:
@@ -774,6 +795,19 @@ func clear_trail_cell(idx: int) -> void:
 	_apply_tile(idx)
 
 
+func _has_effect_sub(stem: String, sub_name: String) -> bool:
+	if not _fx_sub_names.has(stem):
+		var subs := {}
+		var path := "res://assets/fx/%s.json" % stem
+		if FileAccess.file_exists(path):
+			var data = JSON.parse_string(FileAccess.get_file_as_string(path))
+			if data is Dictionary and data.get("effects") is Dictionary:
+				for k in data["effects"]:
+					subs[str(k)] = true
+		_fx_sub_names[stem] = subs
+	return bool((_fx_sub_names[stem] as Dictionary).get(sub_name, false))
+
+
 # Visual skill state is independent of occupancy and collision state in Lua.
 # camera_bonus is a current native-pixel height offset; the skill clock owns its ramp.
 func set_skill_cast(id: int, serial: int, effect_path: String, age_ms: int, lifetime_ms: int) -> bool:
@@ -786,6 +820,11 @@ func set_skill_cast(id: int, serial: int, effect_path: String, age_ms: int, life
 	var old = actor.get("cast_fx")
 	if is_instance_valid(old): old.queue_free()
 	actor["cast_fx"] = null
+	actor["cast_fx_until"] = 0.0
+	var old_loop = actor.get("cast_loop_fx")
+	if is_instance_valid(old_loop): old_loop.queue_free()
+	actor["cast_loop_fx"] = null
+	actor["cast_loop_until"] = 0.0
 	if not bool(actor.get("alive", false)) or effect_path in ["", "0"]:
 		return false
 	if lifetime_ms > 0 and age_ms >= lifetime_ms:
@@ -793,18 +832,29 @@ func set_skill_cast(id: int, serial: int, effect_path: String, age_ms: int, life
 	var stem := effect_path.replace("\\", "/").get_file().get_basename()
 	var definition := EffectEval.load_effect(stem, "fx/cast")
 	if definition.is_empty(): return false
+	var authored_ms := int(definition.get("duration_ms", 1000))
+	var loop_cast := lifetime_ms > authored_ms and stem in ["jineng_jiasu", "jineng_kuangbao", "jineng_fengshou", "jineng_yinshen"]
 	# Old packets must not replay a completed one-shot visual, even when the
 	# skill's gameplay lifetime exceeds the authored cast animation length.
-	if age_ms > int(definition.get("duration_ms", 1000)) + 1000:
+	if not loop_cast and age_ms > authored_ms + 1000:
 		return false
 	var node := actor["node"] as Node3D
-	var effect := EffectPlayer3D.spawn_world(node, stem, "fx/cast", Vector3.ZERO, EQUIP_SCALE / ENGINE_PER_NODE, false) as EffectPlayer3D
+	var model_node := actor.get("model_node") as Node3D
+	var effect := EffectPlayer3D.spawn_world(node, stem, "fx/cast", Vector3.ZERO, EQUIP_SCALE / ENGINE_PER_NODE, loop_cast, model_node) as EffectPlayer3D
 	if effect == null: return false
-	effect.attached_model = actor.get("model_node") as Node3D
+	effect.visible = not _is_enemy_hidden(id)
 	actor["cast_fx"] = effect
+	actor["cast_fx_until"] = (_now_s() + maxf(0.25, float(lifetime_ms - maxi(age_ms, 0)) / 1000.0)) if loop_cast else 0.0
 	actor["cast_effect_path"] = effect_path
 	actor["cast_spawn_count"] = int(actor.get("cast_spawn_count", 0)) + 1
 	if age_ms > 0: effect._update_effect(float(age_ms) / 1000.0)
+	if lifetime_ms > 0 and _has_effect_sub(stem, "fx/loop") and not EffectEval.load_effect(stem, "fx/loop").is_empty():
+		var loop_fx := EffectPlayer3D.spawn_world(node, stem, "fx/loop", Vector3.ZERO, EQUIP_SCALE / ENGINE_PER_NODE, true, model_node) as EffectPlayer3D
+		if loop_fx != null:
+			loop_fx.visible = not _is_enemy_hidden(id)
+			actor["cast_loop_fx"] = loop_fx
+			actor["cast_loop_until"] = _now_s() + maxf(0.25, float(lifetime_ms - maxi(age_ms, 0)) / 1000.0)
+			if age_ms > 0: loop_fx._update_effect(float(age_ms) / 1000.0)
 	return true
 
 
@@ -825,12 +875,134 @@ func set_player_skill_state(id: int, hidden: bool, armor: int, camera_bonus: flo
 	queue_redraw()
 
 
+var killer_mark_id: int = -1
+var killer_spectating: bool = false
+var _killer_mark_node: Node3D
+var _killer_mark_ring: MeshInstance3D
+var _killer_mark_beacon: Node3D
+var _killer_mark_age: float = 0.0
+
+
 func _is_player_hidden(id: int) -> bool:
 	return bool(_player_skill_states.get(id, {}).get("hidden", false))
 
 
 func _is_enemy_hidden(id: int) -> bool:
+	if id == killer_mark_id and killer_mark_id > 0:
+		return false
 	return _is_player_hidden(id) and not (players.has(id) and bool(players[id].get("director", false)))
+
+
+func _refresh_player_visibility(id: int) -> void:
+	if id <= 0:
+		return
+	if actors.has(id):
+		(actors[id] as Dictionary).erase("skill_style_key")
+		_apply_player_skill_visuals(id)
+	if _trail_members.has(id):
+		for idx in _trail_members[id]:
+			_apply_tile(int(idx))
+	for idx in _trail_fade:
+		if _fade_player(int(idx)) == id:
+			_apply_tile(int(idx))
+	queue_redraw()
+
+
+func _clear_killer_mark_node() -> void:
+	if is_instance_valid(_killer_mark_node):
+		_killer_mark_node.queue_free()
+	_killer_mark_node = null
+	_killer_mark_ring = null
+	_killer_mark_beacon = null
+
+
+func _rebuild_killer_mark() -> void:
+	_clear_killer_mark_node()
+	if world == null or killer_mark_id <= 0 or not actors.has(killer_mark_id):
+		return
+	var actor: Dictionary = actors[killer_mark_id]
+	if not bool(actor.get("alive", false)):
+		return
+	var host_node_raw = actor.get("node")
+	if not is_instance_valid(host_node_raw):
+		return
+	var host_node := host_node_raw as Node3D
+
+	var mark := Node3D.new()
+	mark.name = "KillerMark"
+
+	var ring := MeshInstance3D.new()
+	ring.name = "KillerRing"
+	var ring_plane := PlaneMesh.new()
+	ring_plane.size = Vector2(3.4, 3.4)
+	ring.mesh = ring_plane
+	ring.position.y = 0.28
+	ring.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	ring.material_override = _make_ring_shader_mat(FX_TEX_RING_SHARP, Color(1.0, 0.12, 0.14), 0.92, true)
+	mark.add_child(ring)
+
+	var tick_mesh := BoxMesh.new()
+	tick_mesh.size = Vector3(0.16, 0.05, 0.56)
+	var tick_mat := _make_vfx_mat(Color(1.0, 0.24, 0.14, 0.92), false)
+	for i in 4:
+		var tick := MeshInstance3D.new()
+		tick.mesh = tick_mesh
+		var ang := float(i) * PI * 0.5
+		tick.position = Vector3(sin(ang) * 1.55, 0.31, cos(ang) * 1.55)
+		tick.rotation.y = ang
+		tick.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		tick.material_override = tick_mat
+		ring.add_child(tick)
+
+	var beacon := Node3D.new()
+	beacon.name = "KillerBeacon"
+	beacon.position.y = 2.65
+	var cone := MeshInstance3D.new()
+	var cone_mesh := CylinderMesh.new()
+	cone_mesh.top_radius = 0.42
+	cone_mesh.bottom_radius = 0.0
+	cone_mesh.height = 0.65
+	cone_mesh.radial_segments = 4
+	cone.mesh = cone_mesh
+	cone.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	cone.material_override = _make_vfx_mat(Color(1.0, 0.16, 0.16, 0.95), false)
+	beacon.add_child(cone)
+
+	var core := MeshInstance3D.new()
+	var core_mesh := BoxMesh.new()
+	core_mesh.size = Vector3(0.20, 0.20, 0.20)
+	core.mesh = core_mesh
+	core.position.y = 0.30
+	core.rotation = Vector3(PI * 0.25, PI * 0.25, 0.0)
+	core.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	core.material_override = _make_vfx_mat(Color(1.0, 0.86, 0.22, 0.96), false)
+	beacon.add_child(core)
+
+	mark.add_child(beacon)
+	host_node.add_child(mark)
+	_killer_mark_node = mark
+	_killer_mark_ring = ring
+	_killer_mark_beacon = beacon
+	_killer_mark_age = 0.0
+
+
+func set_killer_mark(id: int, spectating: bool = false) -> void:
+	var target_id := id if id > 0 else -1
+	var target_spec := spectating and target_id > 0
+	if killer_mark_id == target_id and killer_spectating == target_spec:
+		if target_id > 0 and not is_instance_valid(_killer_mark_node):
+			_rebuild_killer_mark()
+		return
+	var prev_id := killer_mark_id
+	killer_mark_id = target_id
+	killer_spectating = target_spec
+	_clear_killer_mark_node()
+	if prev_id > 0 and prev_id != killer_mark_id:
+		_refresh_player_visibility(prev_id)
+	if killer_mark_id > 0:
+		_refresh_player_visibility(killer_mark_id)
+		_rebuild_killer_mark()
+	queue_redraw()
 
 
 func _fade_player(idx: int) -> int:
@@ -849,7 +1021,10 @@ func _apply_player_skill_visuals(id: int) -> void:
 	if actor.get("skill_style_key", Vector3i(-1, -1, -1)) == style_key:
 		return
 	actor["skill_style_key"] = style_key
-	var node := actor["node"] as Node3D
+	var node_raw = actor.get("node")
+	if not is_instance_valid(node_raw):
+		return
+	var node := node_raw as Node3D
 	if hidden and not local_hidden:
 		node.visible = false
 	elif bool(actor.get("alive", false)):
@@ -878,33 +1053,603 @@ func _apply_player_skill_visuals(id: int) -> void:
 				records.append({"mesh": mesh, "surface": surface, "original": original, "ghost": ghost})
 		actor["skill_materials"] = records
 	for record in actor["skill_materials"]:
-		var mesh := record["mesh"] as MeshInstance3D
-		if is_instance_valid(mesh):
-			mesh.set_surface_override_material(int(record["surface"]), record["ghost"] if local_hidden else record["original"])
-	var effect := actor.get("state_fx") as Node3D
-	if is_instance_valid(effect): effect.visible = not hidden
-	if armor > 0 and not actor.has("armor_shell"):
+		var mesh_raw = record["mesh"]
+		if is_instance_valid(mesh_raw):
+			(mesh_raw as MeshInstance3D).set_surface_override_material(int(record["surface"]), record["ghost"] if local_hidden else record["original"])
+	var effect_raw = actor.get("state_fx")
+	if is_instance_valid(effect_raw): (effect_raw as Node3D).visible = not hidden
+	var cast_fx_raw = actor.get("cast_fx")
+	if is_instance_valid(cast_fx_raw): (cast_fx_raw as Node3D).visible = not _is_enemy_hidden(id)
+	var loop_fx_raw = actor.get("cast_loop_fx")
+	if is_instance_valid(loop_fx_raw): (loop_fx_raw as Node3D).visible = not _is_enemy_hidden(id)
+	var aura_fx_raw = actor.get("skill_aura_fx")
+	if is_instance_valid(aura_fx_raw): (aura_fx_raw as Node3D).visible = not _is_enemy_hidden(id)
+	for ofx in actor.get("orig_skill_fx", []):
+		if is_instance_valid(ofx):
+			(ofx as Node3D).visible = not _is_enemy_hidden(id)
+	if armor > 0 and not is_instance_valid(actor.get("armor_shell")):
 		var shell := MeshInstance3D.new()
 		shell.name = "Armor"
 		var sphere := SphereMesh.new()
-		sphere.radius = 0.95
-		sphere.height = 2.2
+		sphere.radius = 1.22
+		sphere.height = 2.55
 		sphere.radial_segments = 24
 		sphere.rings = 12
 		shell.mesh = sphere
-		shell.position.y = 0.8
+		shell.position.y = 0.92
 		shell.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		var material := StandardMaterial3D.new()
 		material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 		material.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-		material.albedo_color = Color(0.25, 0.85, 1.0, 0.22)
+		material.albedo_color = Color(0.08, 0.78, 1.0, 0.22)
 		material.rim_enabled = true
 		material.rim = 1.0
 		shell.material_override = material
+
+		var armor_ring := MeshInstance3D.new()
+		armor_ring.name = "ArmorRing"
+		var ring_mesh := PlaneMesh.new()
+		ring_mesh.size = Vector2(3.2, 3.2)
+		armor_ring.mesh = ring_mesh
+		armor_ring.position.y = -0.68
+		armor_ring.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		armor_ring.material_override = _make_ring_shader_mat(FX_TEX_RING_SHARP, Color(0.06, 0.80, 0.98), 0.82, true)
+		shell.add_child(armor_ring)
+
 		node.add_child(shell)
 		actor["armor_shell"] = shell
-	if actor.has("armor_shell"):
-		(actor["armor_shell"] as MeshInstance3D).visible = armor > 0
+		actor["armor_ring"] = armor_ring
+	var shell_raw = actor.get("armor_shell")
+	if is_instance_valid(shell_raw):
+		(shell_raw as MeshInstance3D).visible = armor > 0
+
+
+const FX_TEX_RING_SHARP := "res://assets/fx/tex/guangquan1.png"
+const FX_TEX_RING_SOFT := "res://assets/fx/tex/guangquan01.png"
+const FX_TEX_MAGIC_SHEET := "res://assets/fx/tex/magiccirecle_4_4.png"
+const FX_TEX_STAR := "res://assets/fx/tex/xingguang_04.png"
+
+const SKILL_COLORS := {
+	1: Color(0.05, 0.78, 1.0, 1.0),   # 冲刺：电光冰蓝
+	2: Color(1.0, 0.68, 0.05, 1.0),   # 固化：曜金琥珀
+	3: Color(0.04, 0.68, 1.0, 1.0),   # 加速：极速蔚蓝
+	4: Color(1.0, 0.72, 0.04, 1.0),   # 大丰收：丰收金辉
+	5: Color(0.06, 0.80, 0.96, 1.0),  # 护盾：晶蓝护盾
+	6: Color(1.0, 0.22, 0.06, 1.0),   # 战意：烈焰赤红
+	7: Color(0.62, 0.22, 1.0, 1.0),   # 隐身：魅影深紫
+}
+
+const ORIG_SKILL_FX_MAP := {
+	1: [["p_007", "fx/run_w"], ["xifutexiao01", "fx/loop"]],
+	2: [["l_p_005a_zs", "fx/loop"]],
+	3: [["benpao_ts_d", "fx/loop"]],
+	4: [["l_p_003a_zs", "fx/loop"]],
+	5: [["xifutexiao01", "fx/loop"]],
+	6: [["l_p_005a_zs", "fx/loop"]],
+	7: [["l_p_001a_zs", "fx/loop"]],
+}
+
+static var _fx_tex_cache: Dictionary = {}
+static var _fx_ring_luma_shader: Shader
+static var _fx_ring_alpha_shader: Shader
+static var _fx_sheet_shader: Shader
+
+
+static func _get_fx_tex(path: String) -> Texture2D:
+	if _fx_tex_cache.has(path):
+		return _fx_tex_cache[path] as Texture2D
+	var tex: Texture2D = load(path) as Texture2D if ResourceLoader.exists(path) else null
+	_fx_tex_cache[path] = tex
+	return tex
+
+
+func _skill_color(skill_id: int) -> Color:
+	return SKILL_COLORS.get(skill_id, Color(0.18, 0.82, 1.0, 1.0))
+
+
+func _make_vfx_mat(col: Color, additive := true) -> StandardMaterial3D:
+	var m := StandardMaterial3D.new()
+	m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	m.blend_mode = BaseMaterial3D.BLEND_MODE_ADD if additive else BaseMaterial3D.BLEND_MODE_MIX
+	m.cull_mode = BaseMaterial3D.CULL_DISABLED
+	m.no_depth_test = false
+	m.albedo_color = col
+	return m
+
+
+func _make_ring_shader_mat(tex_path: String, col: Color, alpha: float, use_luma_alpha: bool) -> ShaderMaterial:
+	var shader: Shader
+	if use_luma_alpha:
+		if _fx_ring_luma_shader == null:
+			_fx_ring_luma_shader = Shader.new()
+			_fx_ring_luma_shader.code = """shader_type spatial;
+render_mode blend_mix, unshaded, cull_disabled, depth_draw_never;
+uniform sampler2D tex_albedo : source_color, filter_linear_mipmap;
+uniform vec4 tint : source_color = vec4(1.0);
+uniform float alpha_scale = 1.0;
+void fragment() {
+	vec4 t = texture(tex_albedo, UV);
+	float lum = max(t.r, max(t.g, t.b));
+	ALBEDO = mix(tint.rgb, vec3(1.0, 0.98, 0.92), pow(lum, 3.0) * 0.35);
+	ALPHA = clamp(lum * 1.45, 0.0, 1.0) * alpha_scale;
+}
+"""
+		shader = _fx_ring_luma_shader
+	else:
+		if _fx_ring_alpha_shader == null:
+			_fx_ring_alpha_shader = Shader.new()
+			_fx_ring_alpha_shader.code = """shader_type spatial;
+render_mode blend_mix, unshaded, cull_disabled, depth_draw_never;
+uniform sampler2D tex_albedo : source_color, filter_linear_mipmap;
+uniform vec4 tint : source_color = vec4(1.0);
+uniform float alpha_scale = 1.0;
+void fragment() {
+	vec4 t = texture(tex_albedo, UV);
+	ALBEDO = mix(tint.rgb, vec3(1.0), 0.25);
+	ALPHA = t.a * alpha_scale;
+}
+"""
+		shader = _fx_ring_alpha_shader
+	var sm := ShaderMaterial.new()
+	sm.shader = shader
+	sm.set_shader_parameter("tex_albedo", _get_fx_tex(tex_path))
+	sm.set_shader_parameter("tint", col)
+	sm.set_shader_parameter("alpha_scale", alpha)
+	return sm
+
+
+func _make_sheet_shader_mat(tex_path: String, col: Color, alpha: float, cols: int, rows: int, frame_idx: int) -> ShaderMaterial:
+	if _fx_sheet_shader == null:
+		_fx_sheet_shader = Shader.new()
+		_fx_sheet_shader.code = """shader_type spatial;
+render_mode blend_mix, unshaded, cull_disabled, depth_draw_never;
+uniform sampler2D tex_albedo : source_color, filter_linear_mipmap;
+uniform vec4 tint : source_color = vec4(1.0);
+uniform float alpha_scale = 1.0;
+uniform float cols = 4.0;
+uniform float rows = 4.0;
+uniform float frame_index = 0.0;
+void fragment() {
+	float fi = clamp(floor(frame_index + 0.5), 0.0, cols * rows - 1.0);
+	float c = mod(fi, cols);
+	float r = floor(fi / cols);
+	vec2 sub_uv = (UV + vec2(c, r)) / vec2(cols, rows);
+	vec4 t = texture(tex_albedo, sub_uv);
+	ALBEDO = tint.rgb * mix(t.rgb, vec3(1.0), 0.15);
+	ALPHA = t.a * alpha_scale;
+}
+"""
+	var sm := ShaderMaterial.new()
+	sm.shader = _fx_sheet_shader
+	sm.set_shader_parameter("tex_albedo", _get_fx_tex(tex_path))
+	sm.set_shader_parameter("tint", col)
+	sm.set_shader_parameter("alpha_scale", alpha)
+	sm.set_shader_parameter("cols", float(cols))
+	sm.set_shader_parameter("rows", float(rows))
+	sm.set_shader_parameter("frame_index", float(frame_idx))
+	return sm
+
+
+func _make_star_mat(col: Color, alpha: float) -> StandardMaterial3D:
+	var m := StandardMaterial3D.new()
+	m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	m.blend_mode = BaseMaterial3D.BLEND_MODE_MIX
+	m.cull_mode = BaseMaterial3D.CULL_DISABLED
+	m.no_depth_test = false
+	m.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
+	m.billboard_mode = BaseMaterial3D.BILLBOARD_ENABLED
+	m.billboard_keep_scale = true
+	m.albedo_texture = _get_fx_tex(FX_TEX_STAR)
+	var c := col.lerp(Color.WHITE, 0.25)
+	c.a = alpha
+	m.albedo_color = c
+	return m
+
+
+func _set_fx_alpha(mat: Material, a: float) -> void:
+	if mat is ShaderMaterial:
+		(mat as ShaderMaterial).set_shader_parameter("alpha_scale", a)
+	elif mat is StandardMaterial3D:
+		(mat as StandardMaterial3D).albedo_color.a = a
+
+
+func sync_skill_vfx_duration(id: int, remaining_ms: int) -> void:
+	if not actors.has(id) or remaining_ms <= 0:
+		return
+	var actor: Dictionary = actors[id]
+	var rem_s := maxf(0.18, float(remaining_ms) / 1000.0)
+	var cfx = actor.get("cast_fx")
+	if is_instance_valid(cfx) and float(actor.get("cast_fx_until", 0.0)) > 0.0:
+		actor["cast_fx_until"] = _now_s() + rem_s
+	var cloop = actor.get("cast_loop_fx")
+	if is_instance_valid(cloop):
+		actor["cast_loop_until"] = _now_s() + rem_s
+	if not (actor.get("orig_skill_fx", []) as Array).is_empty():
+		actor["orig_skill_fx_until"] = _now_s() + rem_s
+	for item in _skill_vfx:
+		if int(item.get("actor_id", -1)) == id and str(item.get("kind", "")) == "aura":
+			var age := float(item.get("age", 0.0))
+			item["dur"] = age + rem_s
+
+
+func _clear_orig_skill_fx(actor: Dictionary) -> void:
+	for ofx in actor.get("orig_skill_fx", []):
+		if is_instance_valid(ofx):
+			ofx.queue_free()
+	actor["orig_skill_fx"] = []
+	actor["orig_skill_fx_until"] = 0.0
+
+
+func clear_skill_vfx(id: int) -> void:
+	if not actors.has(id):
+		return
+	var actor: Dictionary = actors[id]
+	var cfx = actor.get("cast_fx")
+	if is_instance_valid(cfx):
+		cfx.queue_free()
+	actor["cast_fx"] = null
+	actor["cast_fx_until"] = 0.0
+	var aura = actor.get("skill_aura_fx")
+	if is_instance_valid(aura):
+		aura.queue_free()
+	actor["skill_aura_fx"] = null
+	var loop_fx = actor.get("cast_loop_fx")
+	if is_instance_valid(loop_fx):
+		loop_fx.queue_free()
+	actor["cast_loop_fx"] = null
+	actor["cast_loop_until"] = 0.0
+	_clear_orig_skill_fx(actor)
+	var keep: Array = []
+	for item in _skill_vfx:
+		if int(item.get("actor_id", -1)) == id and str(item.get("kind", "")) == "aura":
+			var n = item.get("node")
+			if is_instance_valid(n):
+				n.queue_free()
+		else:
+			keep.append(item)
+	_skill_vfx = keep
+
+
+func trigger_skill_vfx(id: int, skill_id: int, lifetime_ms: int, cells_csv: String = "") -> bool:
+	if world == null or not actors.has(id):
+		return false
+	var actor: Dictionary = actors[id]
+	if not bool(actor.get("alive", false)):
+		return false
+	if _is_enemy_hidden(id):
+		return false
+	var node_raw = actor.get("node")
+	if not is_instance_valid(node_raw):
+		return false
+	var node := node_raw as Node3D
+	var model_node := actor.get("model_node") as Node3D
+	var col := _skill_color(skill_id)
+	var base_pos := node.position
+	var aura_dur := 0.65 if skill_id == 1 else maxf(1.0, float(lifetime_ms) / 1000.0)
+
+	# 0. 原版安装包 .eft 伴生特效（真实世界比例，无缺模无缺骨骼）
+	_clear_orig_skill_fx(actor)
+	var specs: Array = ORIG_SKILL_FX_MAP.get(skill_id, [])
+	var orig_list: Array = []
+	for spec in specs:
+		var stem := str(spec[0])
+		var sub := str(spec[1])
+		if _has_effect_sub(stem, sub) and not EffectEval.load_effect(stem, sub).is_empty():
+			var efx := EffectPlayer3D.spawn_world(node, stem, sub, Vector3.ZERO, EQUIP_SCALE / ENGINE_PER_NODE, true, model_node)
+			if efx != null:
+				efx.visible = not _is_enemy_hidden(id)
+				orig_list.append(efx)
+	actor["orig_skill_fx"] = orig_list
+	actor["orig_skill_fx_until"] = _now_s() + aura_dur if not orig_list.is_empty() else 0.0
+
+	# 1. 原版 4x4 魔法能量法阵爆发冲击波（全 7 技能均有，blend_mix 饱和染色不泛白）
+	var shock := MeshInstance3D.new()
+	shock.name = "SkillShock_%d_%d" % [id, skill_id]
+	var shock_plane := PlaneMesh.new()
+	shock_plane.size = Vector2(2.4, 2.4)
+	shock.mesh = shock_plane
+	shock.scale = Vector3(0.90, 1.0, 0.90)
+	shock.position = base_pos + Vector3(0, 0.20, 0)
+	shock.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	var shock_mat := _make_sheet_shader_mat(FX_TEX_MAGIC_SHEET, col, 0.88, 4, 4, 0)
+	shock.material_override = shock_mat
+	world.add_child(shock)
+	_skill_vfx.append({
+		"node": shock, "mat": shock_mat, "kind": "shock",
+		"age": 0.0, "dur": 0.68, "base_alpha": 0.88,
+		"start_scale": 0.90, "scale_y": 1.0,
+		"end_scale": 2.35 if skill_id in [2, 6, 7] else 2.10,
+		"frame_count": 16,
+	})
+
+	# 2. 原版四芒星放射状能量星芒（12 枚，xingguang_04.png Billboard blend_mix）
+	var spark_mesh := QuadMesh.new()
+	spark_mesh.size = Vector2(0.52, 0.52)
+	for i in 12:
+		var ang := float(i) * TAU / 12.0
+		var spark := MeshInstance3D.new()
+		spark.mesh = spark_mesh
+		spark.position = base_pos + Vector3(cos(ang) * 0.42, 0.72, sin(ang) * 0.42)
+		spark.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		var smat := _make_star_mat(col, 0.92)
+		spark.material_override = smat
+		world.add_child(spark)
+		_skill_vfx.append({
+			"node": spark, "mat": smat, "kind": "spark",
+			"age": 0.0, "dur": 0.68, "base_alpha": 0.92,
+			"vel": Vector3(cos(ang) * 5.6, 3.1 + float(i % 2) * 1.2, sin(ang) * 5.6),
+		})
+
+	# 3. 冲刺专属风压三连波环（技能 1：原版柔光环贴图）
+	if skill_id == 1:
+		for k in 3:
+			var wake := MeshInstance3D.new()
+			var wp := PlaneMesh.new()
+			wp.size = Vector2(2.3, 2.3)
+			wake.mesh = wp
+			wake.position = base_pos + Vector3(0, 0.24 + float(k) * 0.20, 0)
+			wake.scale = Vector3(0.75, 1.0, 0.75)
+			wake.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			var wmat := _make_ring_shader_mat(FX_TEX_RING_SOFT, col, 0.78, true)
+			wake.material_override = wmat
+			world.add_child(wake)
+			_skill_vfx.append({
+				"node": wake, "mat": wmat, "kind": "shock",
+				"age": -float(k) * 0.06, "dur": 0.56, "base_alpha": 0.78,
+				"start_scale": 0.75, "scale_y": 1.0,
+				"end_scale": 2.25, "frame_count": 0,
+			})
+
+	# 4. 固化专属曜金光柱与整条拖尾晶格脉冲（技能 2：blend_mix 通透琥珀金）
+	if skill_id == 2:
+		var pillar := MeshInstance3D.new()
+		var cyl := CylinderMesh.new()
+		cyl.top_radius = 0.58
+		cyl.bottom_radius = 1.32
+		cyl.height = 4.6
+		cyl.radial_segments = 20
+		cyl.cap_top = false
+		cyl.cap_bottom = false
+		pillar.mesh = cyl
+		pillar.position = base_pos + Vector3(0, 2.3, 0)
+		pillar.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		var pmat := _make_vfx_mat(Color(1.0, 0.74, 0.12, 0.42), false)
+		pillar.material_override = pmat
+		world.add_child(pillar)
+		_skill_vfx.append({
+			"node": pillar, "mat": pmat, "kind": "pillar",
+			"age": 0.0, "dur": 0.85, "base_alpha": 0.42,
+		})
+		if cells_csv != "" and gw > 0:
+			var raw_cells := cells_csv.split(",", false)
+			var total := raw_cells.size()
+			var stride := maxi(1, int(ceil(float(total) / 24.0)))
+			var pulse_mesh := BoxMesh.new()
+			pulse_mesh.size = Vector3(1.04, 0.62, 1.04)
+			var count := 0
+			for idx_i in range(0, total, stride):
+				if count >= 24:
+					break
+				var cidx := int(raw_cells[idx_i])
+				if cidx < 0:
+					continue
+				count += 1
+				var cx := float(cidx % gw) + 0.5
+				var cy := float(cidx / gw) + 0.5
+				var cnode := MeshInstance3D.new()
+				cnode.mesh = pulse_mesh
+				cnode.position = Vector3(cx, 0.31, -cy)
+				cnode.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+				var cmat := _make_vfx_mat(Color(1.0, 0.78, 0.14, 0.72), false)
+				cnode.material_override = cmat
+				world.add_child(cnode)
+				_skill_vfx.append({
+					"node": cnode, "mat": cmat, "kind": "cell",
+					"age": -float(count) * 0.015, "dur": 0.78, "base_alpha": 0.72,
+				})
+
+	# 5. 全 7 技能全程持续光环（原版锐利/柔光贴图法阵 + 纤细光柱 + 6 枚四芒星；保持前 4 子节点顺序）
+	if skill_id in [1, 2, 3, 4, 5, 6, 7]:
+		var old_aura = actor.get("skill_aura_fx")
+		if is_instance_valid(old_aura):
+			old_aura.queue_free()
+		actor["skill_aura_fx"] = null
+		var keep_clean: Array = []
+		for item in _skill_vfx:
+			if int(item.get("actor_id", -1)) == id and str(item.get("kind", "")) == "aura":
+				var existing = item.get("node")
+				if is_instance_valid(existing):
+					existing.queue_free()
+			else:
+				keep_clean.append(item)
+		_skill_vfx = keep_clean
+
+		var aura := Node3D.new()
+		aura.name = "SkillAura_%d" % skill_id
+
+		# 子节点 0: base_halo（原版锐利光环贴图，blend_mix 饱和染色）
+		var base_halo := MeshInstance3D.new()
+		var hp := PlaneMesh.new()
+		hp.size = Vector2(3.1, 3.1)
+		base_halo.mesh = hp
+		base_halo.position.y = 0.14
+		base_halo.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		var hmat := _make_ring_shader_mat(FX_TEX_RING_SHARP, col, 0.80, true)
+		base_halo.material_override = hmat
+		aura.add_child(base_halo)
+
+		# 子节点 1: column（纤细通透垂直能量光幕，不遮挡角色）
+		var column := MeshInstance3D.new()
+		var col_mesh := CylinderMesh.new()
+		col_mesh.top_radius = 0.98
+		col_mesh.bottom_radius = 1.16
+		col_mesh.height = 1.95
+		col_mesh.radial_segments = 24
+		col_mesh.cap_top = false
+		col_mesh.cap_bottom = false
+		column.mesh = col_mesh
+		column.position.y = 1.02
+		column.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		var col_alpha := 0.14 if skill_id == 7 else 0.20
+		var col_mat := _make_vfx_mat(Color(col.r, col.g, col.b, col_alpha), false)
+		column.material_override = col_mat
+		aura.add_child(column)
+
+		# 子节点 2: pulse_ring（原版柔光脉冲波环贴图，0.85s 周期外扩）
+		var pulse_ring := MeshInstance3D.new()
+		var pp := PlaneMesh.new()
+		pp.size = Vector2(2.6, 2.6)
+		pulse_ring.mesh = pp
+		pulse_ring.position.y = 0.17
+		pulse_ring.scale = Vector3(0.80, 1.0, 0.80)
+		pulse_ring.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		var pulse_mat := _make_ring_shader_mat(FX_TEX_RING_SOFT, col, 0.70, true)
+		pulse_ring.material_override = pulse_mat
+		aura.add_child(pulse_ring)
+
+		# 子节点 3: orbit + 6 枚原版四芒星（Billboard）
+		var orbit := Node3D.new()
+		aura.add_child(orbit)
+		var mote_mesh := QuadMesh.new()
+		mote_mesh.size = Vector2(0.48, 0.48)
+		var mote_mat := _make_star_mat(col, 0.90)
+		var motes: Array = []
+		for mi in 6:
+			var ang := float(mi) * TAU / 6.0
+			var mote := MeshInstance3D.new()
+			mote.mesh = mote_mesh
+			mote.position = Vector3(cos(ang) * 1.38, 0.85, sin(ang) * 1.38)
+			mote.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			mote.material_override = mote_mat
+			orbit.add_child(mote)
+			motes.append(mote)
+
+		# 子节点 4: rune_ring（原版 4x4 魔法阵纹理第 10 帧缓慢反向旋转）
+		var rune_ring := MeshInstance3D.new()
+		var rp := PlaneMesh.new()
+		rp.size = Vector2(3.4, 3.4)
+		rune_ring.mesh = rp
+		rune_ring.position.y = 0.11
+		rune_ring.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		var rune_mat := _make_sheet_shader_mat(FX_TEX_MAGIC_SHEET, col, 0.52, 4, 4, 10)
+		rune_ring.material_override = rune_mat
+		aura.add_child(rune_ring)
+
+		node.add_child(aura)
+		aura.visible = not _is_enemy_hidden(id)
+		actor["skill_aura_fx"] = aura
+		_skill_vfx.append({
+			"node": aura, "orbit": orbit, "halo": base_halo, "column": column,
+			"pulse_ring": pulse_ring, "pulse_mat": pulse_mat, "rune_ring": rune_ring,
+			"motes": motes,
+			"mat_entries": [[hmat, 0.80], [col_mat, col_alpha], [mote_mat, 0.90], [rune_mat, 0.52]],
+			"kind": "aura", "actor_id": id,
+			"age": 0.0, "dur": aura_dur, "base_alpha": 0.85,
+		})
+
+	return true
+
+
+func _update_skill_vfx(delta: float) -> void:
+	if _skill_vfx.is_empty():
+		return
+	var keep: Array = []
+	for item in _skill_vfx:
+		var node_raw = item.get("node")
+		if not is_instance_valid(node_raw):
+			continue
+		var node := node_raw as Node3D
+		var age := float(item.get("age", 0.0)) + delta
+		item["age"] = age
+		var dur := maxf(0.05, float(item.get("dur", 0.5)))
+		if age >= dur:
+			if str(item.get("kind", "")) == "aura":
+				var aid := int(item.get("actor_id", -1))
+				if actors.has(aid) and actors[aid].get("skill_aura_fx") == node:
+					actors[aid]["skill_aura_fx"] = null
+			node.queue_free()
+			continue
+		if age < 0.0:
+			node.visible = false
+			keep.append(item)
+			continue
+		var kind := str(item.get("kind", ""))
+		var t := clampf(age / dur, 0.0, 1.0)
+		if kind == "shock":
+			node.visible = true
+			var s := lerpf(float(item.get("start_scale", 0.85)), float(item.get("end_scale", 2.15)), 1.0 - pow(1.0 - t, 2.0))
+			node.scale = Vector3(s, float(item.get("scale_y", 1.0)), s)
+			var mat := item.get("mat") as Material
+			if mat != null:
+				_set_fx_alpha(mat, float(item.get("base_alpha", 0.85)) * (1.0 - t))
+				var fcount := int(item.get("frame_count", 0))
+				if fcount > 1 and mat is ShaderMaterial:
+					(mat as ShaderMaterial).set_shader_parameter("frame_index", clampi(int(floor(t * float(fcount))), 0, fcount - 1))
+		elif kind == "spark":
+			node.visible = true
+			var vel: Vector3 = item.get("vel", Vector3.ZERO)
+			node.position += vel * delta
+			vel.y -= 5.2 * delta
+			item["vel"] = vel
+			node.scale = Vector3.ONE * (1.0 - t * 0.72)
+			var smat := item.get("mat") as Material
+			if smat != null:
+				_set_fx_alpha(smat, float(item.get("base_alpha", 0.90)) * (1.0 - t))
+		elif kind == "pillar":
+			node.visible = true
+			var ps := 1.0 + t * 0.45
+			node.scale = Vector3(ps, 1.0 + t * 0.35, ps)
+			var pmat := item.get("mat") as Material
+			if pmat != null:
+				_set_fx_alpha(pmat, float(item.get("base_alpha", 0.42)) * (1.0 - t))
+		elif kind == "cell":
+			node.visible = true
+			node.scale = Vector3(1.0 + t * 0.20, 1.0 + sin(t * PI) * 1.25, 1.0 + t * 0.20)
+			var cmat := item.get("mat") as Material
+			if cmat != null:
+				_set_fx_alpha(cmat, float(item.get("base_alpha", 0.72)) * (1.0 - t))
+		elif kind == "aura":
+			var aid := int(item.get("actor_id", -1))
+			node.visible = not _is_enemy_hidden(aid)
+			var fade := clampf((dur - age) / 0.20, 0.0, 1.0) if age > dur - 0.20 else 1.0
+			var orbit_raw = item.get("orbit")
+			if is_instance_valid(orbit_raw):
+				(orbit_raw as Node3D).rotate_y(delta * 3.8)
+			var halo_raw = item.get("halo")
+			if is_instance_valid(halo_raw):
+				var halo_n := halo_raw as Node3D
+				var pulse := 1.0 + 0.06 * sin(age * 6.0)
+				halo_n.scale = Vector3(pulse, 1.0, pulse)
+				halo_n.rotate_y(delta * 0.6)
+			var rune_raw = item.get("rune_ring")
+			if is_instance_valid(rune_raw):
+				(rune_raw as Node3D).rotate_y(-delta * 0.9)
+			var col_raw = item.get("column")
+			if is_instance_valid(col_raw):
+				var col_node := col_raw as Node3D
+				col_node.rotate_y(-delta * 1.4)
+				col_node.scale = Vector3(1.0, 1.0 + 0.06 * sin(age * 6.0), 1.0)
+			var pulse_raw = item.get("pulse_ring")
+			if is_instance_valid(pulse_raw):
+				var p := fmod(age, 0.85) / 0.85
+				var prs := lerpf(0.80, 1.95, 1.0 - pow(1.0 - p, 2.0))
+				(pulse_raw as Node3D).scale = Vector3(prs, 1.0, prs)
+				var pulse_mat := item.get("pulse_mat") as Material
+				if pulse_mat != null:
+					_set_fx_alpha(pulse_mat, 0.70 * (1.0 - p) * fade)
+			var motes: Array = item.get("motes", [])
+			for mi in motes.size():
+				var m_raw = motes[mi]
+				if is_instance_valid(m_raw):
+					(m_raw as Node3D).position.y = 0.85 + 0.30 * sin(age * 6.0 + float(mi) * TAU / 6.0)
+			for entry in item.get("mat_entries", []):
+				var m_mat := entry[0] as Material
+				if m_mat != null:
+					_set_fx_alpha(m_mat, float(entry[1]) * fade)
+		keep.append(item)
+	_skill_vfx = keep
 
 
 func _trail_colour_for(player_id: int) -> int:
@@ -1535,6 +2280,7 @@ func set_player(id: int, x: float, y: float, color_id: int, nick: String, alive:
 		node.visible = true
 		_play(a, "run_w")
 	elif not alive and a["alive"]:
+		clear_skill_vfx(id)
 		if a["anim"] != null and (a["anim"] as AnimationPlayer).has_animation("fly_die"):
 			_play(a, "fly_die")
 			var death_serial := int(a.get("death_serial", 0)) + 1
@@ -1547,6 +2293,11 @@ func set_player(id: int, x: float, y: float, color_id: int, nick: String, alive:
 		a.erase("skill_style_key")
 	a["alive"] = alive
 	_apply_player_skill_visuals(id)
+	if id == killer_mark_id and killer_mark_id > 0:
+		if alive and not is_instance_valid(_killer_mark_node):
+			_rebuild_killer_mark()
+		elif not alive:
+			_clear_killer_mark_node()
 	if not alive:
 		return
 	var p := _w2v(x, y)
@@ -1583,6 +2334,12 @@ func set_player(id: int, x: float, y: float, color_id: int, nick: String, alive:
 	if lab.text != nick:
 		lab.text = nick
 	var lab_col := Color(1, 0.35, 0.3) if is_director else Color(1, 1, 1)
+	if nick.begins_with("[红队]"):
+		lab_col = Color(1.0, 0.90, 0.35) if is_director else Color(1.0, 0.56, 0.56)
+	elif nick.begins_with("[蓝队]"):
+		lab_col = Color(0.45, 0.82, 1.0)
+	elif nick.begins_with("[黄队]"):
+		lab_col = Color(1.0, 0.92, 0.42)
 	if lab.modulate != lab_col:
 		lab.modulate = lab_col
 
@@ -1753,6 +2510,8 @@ func world_to_screen(x: float, y: float) -> Vector2:
 func _process(delta: float) -> void:
 	if not active:
 		return
+	if preview_time_scale != 1.0:
+		delta *= maxf(preview_time_scale, 0.0)
 	for id in actors:
 		var a: Dictionary = actors[id]
 		var node: Node3D = a["node"]
@@ -1768,6 +2527,50 @@ func _process(delta: float) -> void:
 			if sfx.process_mode != mode:
 				sfx.process_mode = mode
 			sfx.visible = mode == Node.PROCESS_MODE_INHERIT and not _is_player_hidden(int(id))
+		var cfx = a.get("cast_fx")
+		var cfx_until := float(a.get("cast_fx_until", 0.0))
+		if cfx != null and is_instance_valid(cfx) and cfx_until > 0.0:
+			if _now_s() >= cfx_until:
+				cfx.queue_free()
+				a["cast_fx"] = null
+				a["cast_fx_until"] = 0.0
+			else:
+				cfx.visible = _on_screen(node.position) and not _is_enemy_hidden(int(id))
+		var cloop = a.get("cast_loop_fx")
+		if cloop != null and is_instance_valid(cloop):
+			if _now_s() >= float(a.get("cast_loop_until", 0.0)):
+				cloop.queue_free()
+				a["cast_loop_fx"] = null
+				a["cast_loop_until"] = 0.0
+			else:
+				cloop.visible = _on_screen(node.position) and not _is_enemy_hidden(int(id))
+		var orig_until := float(a.get("orig_skill_fx_until", 0.0))
+		var orig_list: Array = a.get("orig_skill_fx", [])
+		if not orig_list.is_empty():
+			if orig_until > 0.0 and _now_s() >= orig_until:
+				_clear_orig_skill_fx(a)
+			else:
+				var vis := _on_screen(node.position) and not _is_enemy_hidden(int(id))
+				for ofx in orig_list:
+					if is_instance_valid(ofx):
+						(ofx as Node3D).visible = vis
+		var aring = a.get("armor_ring")
+		var ashell = a.get("armor_shell")
+		if is_instance_valid(aring) and is_instance_valid(ashell) and (ashell as Node3D).visible:
+			(aring as Node3D).rotate_y(delta * 3.2)
+	if killer_mark_id > 0 and is_instance_valid(_killer_mark_node):
+		_killer_mark_age += delta
+		var target_alive := actors.has(killer_mark_id) and bool(actors[killer_mark_id].get("alive", false))
+		_killer_mark_node.visible = target_alive
+		if target_alive:
+			if is_instance_valid(_killer_mark_ring):
+				_killer_mark_ring.rotate_y(-delta * 2.6)
+				var rpulse := 1.0 + 0.08 * sin(_killer_mark_age * 7.5)
+				_killer_mark_ring.scale = Vector3(rpulse, 1.0, rpulse)
+			if is_instance_valid(_killer_mark_beacon):
+				_killer_mark_beacon.rotate_y(delta * 3.0)
+				_killer_mark_beacon.position.y = 2.65 + 0.16 * sin(_killer_mark_age * 6.5)
+	_update_skill_vfx(delta)
 	if players.has(follow_id):
 		var p: Dictionary = players[follow_id]
 		cam_target = actors[follow_id]["node"].position if network_replica and actors.has(follow_id) else _w2v(p["x"], p["y"])
@@ -1823,8 +2626,26 @@ func _draw_head_infos() -> void:
 			draw_set_transform(Vector2(x0 + w, y0), 0.0, Vector2(-1, 1))
 			draw_texture_rect_region(_plate_tex, Rect2(0, 0, 9, 27), cap)
 			draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
-		draw_string_outline(font, Vector2(x0, y0 + 19), nick, HORIZONTAL_ALIGNMENT_CENTER, w, 14, 3, Color(0, 0, 0, 0.6))
-		draw_string(font, Vector2(x0, y0 + 19), nick, HORIZONTAL_ALIGNMENT_CENTER, w, 14, Color.WHITE)
+		var name_col := Color(1.0, 0.95, 0.65) if players[id]["director"] else Color.WHITE
+		if nick.begins_with("[红队]"):
+			name_col = Color(1.0, 0.92, 0.35) if players[id]["director"] else Color(1.0, 0.62, 0.62)
+		elif nick.begins_with("[蓝队]"):
+			name_col = Color(0.50, 0.85, 1.0)
+		elif nick.begins_with("[黄队]"):
+			name_col = Color(1.0, 0.93, 0.45)
+		if int(id) == killer_mark_id and killer_mark_id > 0:
+			name_col = Color(1.0, 0.35, 0.28)
+			var badge_txt := "【击杀者】"
+			var btw := font.get_string_size(badge_txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 12).x
+			var bw := maxf(btw + 14.0, 62.0)
+			var bx := sp.x - bw * 0.5
+			var by := y0 - 24.0
+			draw_rect(Rect2(bx, by, bw, 19.0), Color(0.80, 0.06, 0.12, 0.94), true)
+			draw_rect(Rect2(bx, by, bw, 19.0), Color(1.0, 0.85, 0.22, 0.98), false, 1.5)
+			draw_string_outline(font, Vector2(bx, by + 14.0), badge_txt, HORIZONTAL_ALIGNMENT_CENTER, bw, 12, 3, Color(0.18, 0.0, 0.02, 0.95))
+			draw_string(font, Vector2(bx, by + 14.0), badge_txt, HORIZONTAL_ALIGNMENT_CENTER, bw, 12, Color(1.0, 0.93, 0.45))
+		draw_string_outline(font, Vector2(x0, y0 + 19), nick, HORIZONTAL_ALIGNMENT_CENTER, w, 14, 3, Color(0, 0, 0, 0.78))
+		draw_string(font, Vector2(x0, y0 + 19), nick, HORIZONTAL_ALIGNMENT_CENTER, w, 14, name_col)
 
 
 var items: Dictionary = {}
@@ -1836,13 +2657,21 @@ func _update_flies(delta: float) -> void:
 	var now_s := Time.get_ticks_msec() / 1000
 	var keep: Array = []
 	for f in _flies:
-		var fxn: Node3D = f["fx"]
-		if not is_instance_valid(fxn):
+		var fx_raw = f.get("fx")
+		if not is_instance_valid(fx_raw):
 			continue
-		if not actors.has(int(f["target"])):
+		var fxn := fx_raw as Node3D
+		if fxn == null:
+			continue
+		var tid := int(f["target"])
+		if not actors.has(tid):
 			fxn.queue_free()
 			continue
-		var tnode: Node3D = actors[int(f["target"])]["node"]
+		var tnode_raw = actors[tid].get("node")
+		if not is_instance_valid(tnode_raw):
+			fxn.queue_free()
+			continue
+		var tnode := tnode_raw as Node3D
 		var target := tnode.global_position + Vector3(0, 40.0 / ENGINE_PER_NODE, 0)
 		var step := (200.0 * delta + float(now_s - int(f["birth"])) * 40.0) / ENGINE_PER_NODE
 		var d := target - fxn.global_position

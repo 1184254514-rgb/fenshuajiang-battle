@@ -164,8 +164,10 @@ function H.Sync()
  if deathTip and deathTip.m_wndContent and not network then
   if not p.__alive then
    local death=p.__last_death or {};local who=death.killer or ''
-   local reason=death.reason=='body' and '撞到护盾' or death.reason=='territory' and '领地被全部占完' or death.reason=='capture' and '脚下领地被圈占' or death.reason=='anchor' and '路线连接点被圈占' or death.reason=='trail' and '路线被切断' or '死亡原因待核对'
-   set_text(deathTip.m_wndContent, reason..(who~='' and (' · '..who) or '')..'\n'..math.ceil(SceneMatch.RespawnRemaining(sc,p)/1000)..'秒后重生')
+   local reason=death.reason=='body' and '撞到护盾' or death.reason=='territory' and '领地被全部占完' or death.reason=='capture' and '脚下领地被圈占' or death.reason=='anchor' and '路线连接点被圈占' or death.reason=='concrete' and '路线固化失败' or death.reason=='border' and '撞到边界' or death.reason=='self' and '撞到自身路线' or death.reason=='trail' and '路线被切断' or '死亡原因待核对'
+   local hidden_tag = death.killerHidden and '(隐身·已显形)' or ''
+   local spectate_tag = who ~= '' and ' · 观战击杀者' or ''
+   set_text(deathTip.m_wndContent, reason..(who~='' and (' · '..who..hidden_tag) or '')..'\n'..math.ceil(SceneMatch.RespawnRemaining(sc,p)/1000)..'秒后重生'..spectate_tag)
    if not gm.__death_notice then deathTip:ShowWnd(true);gm.__death_notice=true end
   elseif gm.__death_notice then deathTip:ShowWnd(false);gm.__death_notice=nil end
  end
@@ -237,34 +239,42 @@ function H.Sync()
    end
   end
  end
- -- Hide duplicate bottom self-rank row when director is already shown in the top-5 list (checked every 250ms).
- if refs.rank1_self and SceneMatch and SceneMatch.GetPlayerRank then
-  if not gm.__bh_rank_at or now_ms - gm.__bh_rank_at >= 250 then
-   gm.__bh_rank_at = now_ms
-   local my_rank = SceneMatch.GetPlayerRank(sc, p.__objectID)
-   set_show(refs.rank1_self, my_rank == 0 or my_rank > 5)
+ -- Hide duplicate bottom self-rank row when solo director is already shown in the top-7 list;
+ -- in team mode, always show the bottom "个人贡献" row so personal kills/score remain visible.
+ if refs.rank1_self then
+  if sc.__team_mode then
+   set_show(refs.rank1_self, true)
+  elseif SceneMatch and SceneMatch.GetPlayerRank then
+   if not gm.__bh_rank_at or now_ms - gm.__bh_rank_at >= 250 then
+    gm.__bh_rank_at = now_ms
+    local my_rank = SceneMatch.GetPlayerRank(sc, p.__objectID)
+    set_show(refs.rank1_self, my_rank == 0 or my_rank > 7)
+   end
   end
  end
- -- Keep off-screen 1st/2nd/3rd track arrows from overlapping the bottom-right skill button.
- local tips = gm.m_aryTrackTip
- if tips and refs.b_jineng and refs.b_jineng.__node then
+ -- Keep off-screen solo & teammate track arrows from overlapping the bottom-right skill button.
+ if refs.b_jineng and refs.b_jineng.__node then
   local sk = refs.b_jineng.__node
   local sk_x0 = sk.global_position.x - 16
   local sk_y0 = sk.global_position.y - 16
-  for ti = 1, 3 do
-   local tip = tips[ti]
-   if tip and tip.__node and tip.__node.visible then
-    local tn = tip.__node
-    local gp = tn.global_position
-    local tw = tn.size.x > 0 and tn.size.x or 64
-    local th = tn.size.y > 0 and tn.size.y or 64
-    if gp.x + tw > sk_x0 and gp.y + th > sk_y0 then
-     local push_left = (gp.x + tw) - sk_x0
-     local push_up = (gp.y + th) - sk_y0
-     if push_up <= push_left then
-      tn:set_pos(tn.position.x, tn.position.y - push_up - 8)
-     else
-      tn:set_pos(tn.position.x - push_left - 8, tn.position.y)
+  for _, tip_list in ipairs({ gm.m_aryTrackTip, gm.m_aryTrackTipForTeam }) do
+   if tip_list then
+    for ti = 1, #tip_list do
+     local tip = tip_list[ti]
+     if tip and tip.__node and tip.__node.visible then
+      local tn = tip.__node
+      local gp = tn.global_position
+      local tw = tn.size.x > 0 and tn.size.x or 64
+      local th = tn.size.y > 0 and tn.size.y or 64
+      if gp.x + tw > sk_x0 and gp.y + th > sk_y0 then
+       local push_left = (gp.x + tw) - sk_x0
+       local push_up = (gp.y + th) - sk_y0
+       if push_up <= push_left then
+        tn:set_pos(tn.position.x, tn.position.y - push_up - 8)
+       else
+        tn:set_pos(tn.position.x - push_left - 8, tn.position.y)
+       end
+      end
      end
     end
    end

@@ -41,7 +41,7 @@ func _text(parent: Node, caption: String, pos: Vector2, extent: Vector2, font_si
 	return label
 
 func _build_respawn() -> void:
-	_respawn = _text(self, "3 秒后重生", Vector2(390, 280), Vector2(500, 72), 36, Color.WHITE)
+	_respawn = _text(self, "5 秒后重生", Vector2(390, 280), Vector2(500, 72), 36, Color.WHITE)
 	_respawn.name = "MatchRespawn"
 	_respawn.add_theme_color_override("font_outline_color", INK)
 	_respawn.add_theme_constant_override("outline_size", 9)
@@ -85,13 +85,13 @@ func _build_results() -> void:
 	_pages[0].get_node("duanwei").hide()
 	var rank_badge := Label.new()
 	rank_badge.name = "RankResultBadge"
-	rank_badge.position = Vector2(360, 14)
-	rank_badge.size = Vector2(560, 38)
+	rank_badge.position = Vector2(180, 14)
+	rank_badge.size = Vector2(920, 38)
 	rank_badge.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	rank_badge.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	rank_badge.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	rank_badge.add_theme_font_override("font", preload("res://fonts/ZCOOLKuaiLe-Regular.ttf"))
-	rank_badge.add_theme_font_size_override("font_size", 24)
+	rank_badge.add_theme_font_size_override("font_size", 21)
 	rank_badge.add_theme_color_override("font_outline_color", Color(0.05, 0.12, 0.22, 0.95))
 	rank_badge.add_theme_constant_override("outline_size", 5)
 	_result_frame.add_child(rank_badge)
@@ -193,9 +193,11 @@ func _fill_results(lines: PackedStringArray) -> void:
 		var rbefore := int(stats.get("rankBefore", 0))
 		var rafter := int(stats.get("rankAfter", 0))
 		var rdelta := int(stats.get("rankDelta", 0))
+		var team_summary := str(stats.get("teamSummary", ""))
 		if rname != "":
 			var delta_str := ("+%d星" % rdelta) if rdelta > 0 else (("%d星" % rdelta) if rdelta < 0 else "保星")
-			rank_badge.text = "当前段位：%s  (%s · 总星数 %d → %d)" % [rname, delta_str, rbefore, rafter]
+			var prefix := (team_summary + "  |  ") if team_summary != "" else ""
+			rank_badge.text = "%s%s (%s · %d→%d)" % [prefix, rname, delta_str, rbefore, rafter]
 			rank_badge.add_theme_color_override("font_color", Color("4cf58b") if rdelta > 0 else (Color("ff6b6b") if rdelta < 0 else Color("ffe066")))
 			rank_badge.visible = true
 		else:
@@ -204,6 +206,8 @@ func _fill_results(lines: PackedStringArray) -> void:
 	for child in _rows.get_children():
 		_rows.remove_child(child)
 		child.queue_free()
+	var is_team := bool(stats.get("teamMode", false))
+	var avatars: Dictionary = stats.get("avatars", {})
 	for i in range(1, lines.size()):
 		var values := lines[i].split("|")
 		if values.size() < 9: continue
@@ -219,10 +223,14 @@ func _fill_results(lines: PackedStringArray) -> void:
 		for rank in 3: row.get_node("No_" + str(rank + 1)).visible = i == rank + 1
 		row.get_node("paiming").visible = i > 3
 		row.get_node("paiming").set_wnd_text(str(i))
-		row.get_node("name").set_wnd_text(values[2])
-		row.get_node("defen").set_wnd_text(values[6])
+		if is_team:
+			row.get_node("name").set_wnd_text("%s  ·  击杀%s  ·  积分%s" % [values[2], values[5], values[6]])
+			row.get_node("defen").set_wnd_text(values[4] + "%")
+		else:
+			row.get_node("name").set_wnd_text(values[2])
+			row.get_node("defen").set_wnd_text(values[4] + "%")
 		var head = row.get_node("head/touxiang")
-		var crop: Array = stats.get("avatars", {}).get(values[1], [])
+		var crop: Array = avatars.get(values[1], [])
 		if crop.size() == 4:
 			var atlas := AtlasTexture.new()
 			atlas.atlas = GuiRuntime.atlas("fs_jm003.tex")
@@ -235,6 +243,37 @@ func _fill_results(lines: PackedStringArray) -> void:
 			avatar.mouse_filter = Control.MOUSE_FILTER_IGNORE
 			head.add_child(avatar)
 		row.get_node("head").mouse_filter = Control.MOUSE_FILTER_IGNORE
+	if is_team and stats.get("teamMembers", []) is Array:
+		for entry in stats.get("teamMembers", []):
+			if not entry is Dictionary: continue
+			var is_dir := bool(entry.get("director", false))
+			var m_row = GuiRuntime.build("fsj_xianshimoshi_benjupaiming_item2" if is_dir else "fsj_xianshimoshi_benjupaiming_item1")
+			m_row.custom_minimum_size = Vector2(965, 89)
+			m_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+			m_row.set_meta("object_id", int(entry.get("objectID", 0)))
+			m_row.set_meta("director", is_dir)
+			_rows.add_child(m_row)
+			for path in ["b_guanzhu", "b_zhuangtai", "jinbi", "icon_duanwei", "zan", "jubao", "wanjiaxinxi", "No_1", "No_2", "No_3"]:
+				m_row.get_node(path).hide()
+			m_row.get_node("paiming").visible = true
+			m_row.get_node("paiming").set_wnd_text(str(int(entry.get("rank", 1))))
+			var mvp_prefix := "[MVP] " if bool(entry.get("mvp", false)) else ""
+			m_row.get_node("name").set_wnd_text("%s%s  ·  击杀%d" % [mvp_prefix, str(entry.get("name", "")), int(entry.get("kills", 0))])
+			m_row.get_node("defen").set_wnd_text("%d分" % int(entry.get("score", 0)))
+			var m_head = m_row.get_node("head/touxiang")
+			var m_crop: Array = avatars.get(str(int(entry.get("objectID", 0))), [])
+			if m_crop.size() == 4:
+				var m_atlas := AtlasTexture.new()
+				m_atlas.atlas = GuiRuntime.atlas("fs_jm003.tex")
+				m_atlas.region = Rect2(float(m_crop[0]), float(m_crop[1]), float(m_crop[2])-float(m_crop[0]), float(m_crop[3])-float(m_crop[1]))
+				var m_avatar := TextureRect.new()
+				m_avatar.name = "EquippedAvatar"
+				m_avatar.texture = m_atlas
+				m_avatar.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+				m_avatar.size = m_head.size
+				m_avatar.mouse_filter = Control.MOUSE_FILTER_IGNORE
+				m_head.add_child(m_avatar)
+			m_row.get_node("head").mouse_filter = Control.MOUSE_FILTER_IGNORE
 	for pair in [["E_benju","total"], ["E_tiji","area"], ["E_jisha","kill"], ["E_lianji","combo"]]:
 		_pages[1].get_node(pair[0]).set_wnd_text(str(int(stats.get(pair[1], 0))))
 	_pages[1].get_node("jishacishu").set_wnd_text("击杀次数：%d" % int(stats.get("kills",0)))
@@ -290,9 +329,10 @@ func _render(snapshot: String) -> void:
 		var native_notice: bool = host.lua.do_string("local gm=g_App and g_App:GetGameMain();return gm and gm.__death_notice==true and not (SceneLAN and SceneLAN.active) or false") == true
 		_respawn.text = "%d 秒后重生" % int(ceil(float(respawn_ms) / 1000.0))
 		if header.size() > 11:
-			var causes := {"trail": "路线被切断", "body": "撞到护盾", "territory": "领地被占完"}
+			var causes := {"trail": "路线被切断", "body": "撞到护盾", "territory": "领地被占完", "capture": "脚下领地被圈占", "anchor": "连接点被圈占", "concrete": "路线固化失败", "border": "撞到边界", "self": "撞到自身路线"}
 			var cause := str(causes.get(header[10], ""))
 			if not cause.is_empty(): _respawn.text += " · " + cause
+			if not header[11].is_empty(): _respawn.text += " · 观战击杀者：" + header[11]
 		_respawn.visible = not native_notice
 	if mode != "finished":
 		return

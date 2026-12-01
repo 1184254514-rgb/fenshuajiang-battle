@@ -416,7 +416,10 @@ static func resolve_state(wnd, requested: int) -> int:
 	if requested >= 0 and requested < lists.size() and lists[requested] is Array:
 		return requested
 
-	# GetChildImageList searches identifiers, then falls back to its first record.
+	# Fallback only when the requested state slot does not exist on this window:
+	# prefer normal state (2) before falling back to first record (often empty state 0).
+	if lists.size() > 2 and lists[2] is Array:
+		return 2
 	for value in wnd.image_state_order:
 		var candidate := int(value)
 		if candidate >= 0 and candidate < lists.size() and lists[candidate] is Array:
@@ -664,6 +667,8 @@ static func saturated_add_argb(a: int, b: int) -> int:
 
 
 static func fade_image_list_argb(value: int, fade_byte: int) -> int:
+	if (fade_byte & 255) == 255:
+		return value & 0xffffffff
 	var packed := value & 0xffffffff
 	var product := ((packed >> 24) & 255) * (fade_byte & 255)
 	return (packed & 0x00ffffff) | ((product >> 8) << 24)

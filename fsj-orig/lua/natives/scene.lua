@@ -134,19 +134,69 @@ local function decode_ctx(buf)
 	return c
 end
 
+local FALLBACK_EQUIP_MODELS = {
+	[1] = "p_001", [2] = "p_009", [3] = "p_008", [4] = "p_015", [5] = "p_014",
+	[6] = "p_021", [7] = "p_024", [8] = "p_025", [9] = "p_004", [10] = "p_002",
+	[11] = "p_005", [12] = "p_022", [13] = "p_019", [14] = "p_013", [15] = "p_010",
+	[16] = "p_020", [17] = "p_023", [18] = "p_011", [19] = "p_026", [20] = "p_027",
+	[21] = "p_016", [22] = "p_018", [23] = "p_017", [24] = "p_003", [25] = "p_029",
+	[27] = "p_030", [28] = "p_032", [29] = "p_033", [30] = "p_040", [31] = "p_041",
+	[33] = "p_043", [34] = "p_044", [35] = "p_045",
+}
+local FALLBACK_AI_SKINS = { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 28, 29, 30, 31, 33, 34, 35 }
+
 local function model_for_equip(id)
 	local path
 	pcall(function()
 		local row = g_tblTabFile.equip[id]
 		if row and row.szModel and row.szModel ~= "" then path = row.szModel end
 	end)
-	path = path or "role/mod/p_001.ams"
-	return "res://assets/models/" .. (path:match("([^/]+)%.ams$") or "p_001") .. ".glb"
+	local stem = path and path:match("([^/]+)%.ams$")
+	if not stem or stem == "" then
+		stem = FALLBACK_EQUIP_MODELS[tonumber(id) or 0] or "p_001"
+	end
+	return "res://assets/models/" .. stem .. ".glb"
 end
 
 -- ---------------------------------------------------------------- players
 local COLOUR_ORDER = { 0, 3, 5, 7, 2, 9, 4, 6, 1, 8 }
+local TEAM_COLORS = { 0, 3, 7 }            -- 红队(0), 蓝队(3), 黄队(7) — 3 个鲜明不同的色槽
+local TEAM_HOME_HALF = 3                   -- 7x7 公共基地（每队 4 人出生在同一个家内）
+local TEAM_SPAWN_OFFSETS = {
+	{ -2,  0, 2 },                         -- 槽位 1（红队为玩家本人）：中左，向右展开
+	{  2,  2, 4 },                         -- 槽位 2：右上，向上展开
+	{ -2,  2, 1 },                         -- 槽位 3：左上，向左展开
+	{  2, -2, 8 },                         -- 槽位 4：右下，向下展开
+}
+
+local function same_team(sc, a, b)
+	return sc and sc.__team_mode and a and b and a.__teamID ~= nil and a.__teamID == b.__teamID
+end
+
+function CGameScene:GetTeamHome(teamID)
+	local W, H = self.__W or 120, self.__H or 120
+	local margin = TEAM_HOME_HALF + 3
+	local anchors = {
+		{ math.floor(W * 0.22), math.floor(H * 0.25) },
+		{ math.floor(W * 0.78), math.floor(H * 0.25) },
+		{ math.floor(W * 0.50), math.floor(H * 0.78) },
+	}
+	local a = anchors[teamID] or anchors[1]
+	local hx = math.max(margin, math.min(W - margin - 1, a[1]))
+	local hy = math.max(margin, math.min(H - margin - 1, a[2]))
+	return hx, hy
+end
+
+function CGameScene:GetTeamSpawnCell(teamID, slot)
+	local hx, hy = self:GetTeamHome(teamID)
+	local off = TEAM_SPAWN_OFFSETS[((slot or 1) - 1) % #TEAM_SPAWN_OFFSETS + 1]
+	return hx + off[1], hy + off[2], off[3]
+end
+
 local function free_player_colour(scene)
+	if scene and scene.__team_mode then
+		return COLOUR_ORDER[1]
+	end
 	local used = {}
 	for _, player in ipairs(scene.__order) do
 		if (player.__alive or player.__colour_reserved) and player.__manor then
@@ -209,7 +259,19 @@ local function sync_player(p)
 	end
 end
 
-function CGameScene:AddPlayer(nObjectID, ctxBuf, posPixel, manorWidth)
+function CGameScene:GetOrCreateTeamManor(teamID)
+	self.__teamManors = self.__teamManors or {}
+	local m = self.__teamManors[teamID]
+	if m then return m end
+	local manorID = self.__nextManorID; self.__nextManorID = manorID + 1
+	local colour = TEAM_COLORS[teamID] or COLOUR_ORDER[((teamID - 1) % #COLOUR_ORDER) + 1]
+	m = setmetatable({ manorID = manorID, colorID = colour, count = 0, teamID = teamID }, CManor)
+	self.__teamManors[teamID] = m
+	Host.scene_view:set_manor_colour(manorID, colour)
+	return m
+end
+
+function CGameScene:AddPlayer(nObjectID, ctxBuf, posPixel, manorWidth, teamID, teamSlot)
 	-- Ten native colours: reserve on allocation, release on death. Object/manor
 	-- IDs can keep growing without making two live opponents share a colour.
 	local colour = free_player_colour(self)
@@ -235,13 +297,29 @@ function CGameScene:AddPlayer(nObjectID, ctxBuf, posPixel, manorWidth)
 	p.__stats = { allScore = 0, allCoin = 0, areaScore = 0, comboScore = 0, killScore = 0, killCount = 0, pickUpCoin = 0,
 		maxGrade = { 0, 0, 0, 0 }, serialKillType = 0, serialKillCoin = 0, maxKillCoin = 0 }
 	p.__rhythm = { maxCombo = 0, total = 0, count = { 0, 0, 0, 0 }, combo = 0 }
-	local manorID = self.__nextManorID; self.__nextManorID = manorID + 1
-	p.__manor = setmetatable({ manorID = manorID, colorID = colour, count = 0 }, CManor)
 	self.__byManor = self.__byManor or {}
-	self.__byManor[manorID] = p
-	Host.scene_view:set_manor_colour(manorID, colour)
-	p.__x, p.__y = posPixel:x() + 0.0, posPixel:y() + 0.0
-	p.__manorWidth = manorWidth or 80
+	if self.__team_mode then
+		local tid = teamID or 1
+		local slot = teamSlot or 1
+		p.__teamID = tid
+		p.__teamSlot = slot
+		p.__manor = self:GetOrCreateTeamManor(tid)
+		if not self.__byManor[p.__manor.manorID] then
+			self.__byManor[p.__manor.manorID] = p
+		end
+		local sx, sy, sdir = self:GetTeamSpawnCell(tid, slot)
+		p.__x, p.__y = (sx + 0.5) * NODE, (sy + 0.5) * NODE
+		p.__dir = sdir
+		p.__manorWidth = (TEAM_HOME_HALF * 2 + 1) * NODE
+		posPixel = CPos16:new(math.floor(p.__x), math.floor(p.__y))
+	else
+		local manorID = self.__nextManorID; self.__nextManorID = manorID + 1
+		p.__manor = setmetatable({ manorID = manorID, colorID = colour, count = 0 }, CManor)
+		self.__byManor[manorID] = p
+		Host.scene_view:set_manor_colour(manorID, colour)
+		p.__x, p.__y = posPixel:x() + 0.0, posPixel:y() + 0.0
+		p.__manorWidth = manorWidth or 80
+	end
 	self.__players[nObjectID] = p
 	self.__order[#self.__order + 1] = p
 	if p.OnAlloc then p:OnAlloc() end
@@ -254,23 +332,61 @@ end
 function CPlayerClient:StartUp(nEquipID)
 	local sc = self.__scene
 	Connections.Clear(sc, self)
-	local half = math.max(1, (self.__manorWidth // NODE) // 2)
-	local cx, cy = math.floor(self.__x / NODE), math.floor(self.__y / NODE)
-	cx = math.max(half, math.min(sc.__W - half - 1, cx)); cy = math.max(half, math.min(sc.__H - half - 1, cy))
-	self.__x, self.__y = (cx + 0.5) * NODE, (cy + 0.5) * NODE
-	for yy = cy - half, cy + half do
-		for xx = cx - half, cx + half do
-			local idx = cell(sc, xx, yy)
-			if idx and sc.__owner[idx] == 0 then
-				set_val(sc, idx, const("InitRhythmID", 0))
-				set_cell(sc, idx, self.__manor.manorID, 0)
-				self.__manor.count = self.__manor.count + 1
+	if sc.__team_mode and self.__teamID then
+		local m = self.__manor
+		-- First spawn paints the shared 7x7 team home; if the entire team's
+		-- territory was wiped to 0, re-seed a 5x5 home around the respawn spot.
+		if not m.__homeSeeded then
+			m.__homeSeeded = true
+			local hx, hy = sc:GetTeamHome(self.__teamID)
+			for yy = hy - TEAM_HOME_HALF, hy + TEAM_HOME_HALF do
+				for xx = hx - TEAM_HOME_HALF, hx + TEAM_HOME_HALF do
+					local idx = cell(sc, xx, yy)
+					if idx and sc.__owner[idx] == 0 then
+						set_val(sc, idx, const("InitRhythmID", 0))
+						set_cell(sc, idx, m.manorID, 0)
+						m.count = m.count + 1
+					end
+				end
+			end
+		elseif m.count <= 0 then
+			local half = 2
+			local cx, cy = math.floor(self.__x / NODE), math.floor(self.__y / NODE)
+			cx = math.max(half, math.min(sc.__W - half - 1, cx))
+			cy = math.max(half, math.min(sc.__H - half - 1, cy))
+			self.__x, self.__y = (cx + 0.5) * NODE, (cy + 0.5) * NODE
+			for yy = cy - half, cy + half do
+				for xx = cx - half, cx + half do
+					local idx = cell(sc, xx, yy)
+					if idx and sc.__owner[idx] == 0 then
+						set_val(sc, idx, const("InitRhythmID", 0))
+						set_cell(sc, idx, m.manorID, 0)
+						m.count = m.count + 1
+					end
+				end
 			end
 		end
+		local sx, sy, sdir = sc:GetTeamSpawnCell(self.__teamID, self.__teamSlot or 1)
+		if not self.__dir or not DIRS[self.__dir] then self.__dir = sdir end
+	else
+		local half = math.max(1, (self.__manorWidth // NODE) // 2)
+		local cx, cy = math.floor(self.__x / NODE), math.floor(self.__y / NODE)
+		cx = math.max(half, math.min(sc.__W - half - 1, cx)); cy = math.max(half, math.min(sc.__H - half - 1, cy))
+		self.__x, self.__y = (cx + 0.5) * NODE, (cy + 0.5) * NODE
+		for yy = cy - half, cy + half do
+			for xx = cx - half, cx + half do
+				local idx = cell(sc, xx, yy)
+				if idx and sc.__owner[idx] == 0 then
+					set_val(sc, idx, const("InitRhythmID", 0))
+					set_cell(sc, idx, self.__manor.manorID, 0)
+					self.__manor.count = self.__manor.count + 1
+				end
+			end
+		end
+		self.__dir = ({ 1, 2, 4, 8 })[math.random(1, 4)]
 	end
 	self.__alive = true
 	self.__colour_reserved = false
-	self.__dir = ({ 1, 2, 4, 8 })[math.random(1, 4)]
 	Host.scene_view:set_player_model(self.__objectID, model_for_equip(self.__equipID))
 	sync_player(self)
 	if sc.OnInsertPlayer then sc:OnInsertPlayer(self, CPos16:new(math.floor(self.__x), math.floor(self.__y))) end
@@ -332,12 +448,38 @@ local function scene_sound(path, volume)
 	if a then pcall(a.PlaySound, a, path, volume or 1) end
 end
 
+local function restore_teammate_trail(sc, p, idx)
+	if sc.__trail[idx] ~= p.__objectID then return end
+	if sc.__team_mode then
+		for _, other in ipairs(sc.__order or {}) do
+			if other ~= p and other.__alive and same_team(sc, p, other) and other.__trail then
+				for _, tidx in ipairs(other.__trail) do
+					if tidx == idx then
+						set_cell(sc, idx, nil, other.__objectID)
+						return
+					end
+				end
+			end
+		end
+	end
+	set_cell(sc, idx, nil, 0)
+end
+
 local function kill_player(sc, victim, killer, collide, reason, contact)
 	if not victim.__alive or sc.__match_finished then return false end
+	if killer and killer ~= victim and same_team(sc, victim, killer) then return false end
 	reason = reason or "unknown"
 	if SceneSkills and SceneSkills.BeforeDeath(sc, victim, killer, collide, reason) == false then return false end
 	if SceneScore then SceneScore.BeforeKill(sc, victim) end
-	victim.__last_death = {reason=reason,killer=killer and killer.__nick or "",time=sc.__time,
+	local killer_hidden = false
+	if killer and killer ~= victim then
+		for _, magic in ipairs(killer.__skill_effects or {}) do
+			if magic.id == 12 then killer_hidden = true; break end
+		end
+	end
+	victim.__last_death = {reason=reason,killer=killer and killer.__nick or "",
+		killerID=(killer and killer ~= victim) and killer.__objectID or 0,
+		killerHidden=killer_hidden,time=sc.__time,
 		x=victim.__x,y=victim.__y,trail=#victim.__trail,area=victim.__manor.count}
 	if contact then
 		victim.__last_death.contactCell = contact.cell
@@ -366,37 +508,40 @@ local function kill_player(sc, victim, killer, collide, reason, contact)
 	if SceneSim.a_on_die then SceneSim.a_on_die(sc, victim) end
 	victim.__deaths = victim.__deaths + 1
 	victim.__killedBy = killer and killer.__nick or ""
+	victim.__killedByID = (killer and killer ~= victim) and killer.__objectID or 0
 	-- remove trail and territory
 	for _, idx in ipairs(victim.__trail) do
-		if sc.__trail[idx] == victim.__objectID then set_cell(sc, idx, nil, 0) end
+		restore_teammate_trail(sc, victim, idx)
 	end
 	victim.__trail = {}
 	victim.__trailUnder = {}
 	victim.__trailRevision = (victim.__trailRevision or 0) + 1
 	victim.__segStart = 1
-	local mid = victim.__manor.manorID
-	local m = victim.__manor
-	local x0 = m.__minX and math.max(0, m.__minX) or 0
-	local x1 = m.__maxX and math.min(sc.__W - 1, m.__maxX) or (sc.__W - 1)
-	local y0 = m.__minY and math.max(0, m.__minY) or 0
-	local y1 = m.__maxY and math.min(sc.__H - 1, m.__maxY) or (sc.__H - 1)
-	local W = sc.__W
-	local sc_owner = sc.__owner
-	if m.__minX ~= nil then
-		for y = y0, y1 do
-			local row = y * W
-			for x = x0, x1 do
-				local idx = row + x
+	if not sc.__team_mode then
+		local mid = victim.__manor.manorID
+		local m = victim.__manor
+		local x0 = m.__minX and math.max(0, m.__minX) or 0
+		local x1 = m.__maxX and math.min(sc.__W - 1, m.__maxX) or (sc.__W - 1)
+		local y0 = m.__minY and math.max(0, m.__minY) or 0
+		local y1 = m.__maxY and math.min(sc.__H - 1, m.__maxY) or (sc.__H - 1)
+		local W = sc.__W
+		local sc_owner = sc.__owner
+		if m.__minX ~= nil then
+			for y = y0, y1 do
+				local row = y * W
+				for x = x0, x1 do
+					local idx = row + x
+					if sc_owner[idx] == mid then set_cell(sc, idx, 0, nil) end
+				end
+			end
+		else
+			for idx = 0, W * sc.__H - 1 do
 				if sc_owner[idx] == mid then set_cell(sc, idx, 0, nil) end
 			end
 		end
-	else
-		for idx = 0, W * sc.__H - 1 do
-			if sc_owner[idx] == mid then set_cell(sc, idx, 0, nil) end
-		end
+		m.__minX, m.__maxX, m.__minY, m.__maxY = nil, nil, nil, nil
+		victim.__manor.count = 0
 	end
-	m.__minX, m.__maxX, m.__minY, m.__maxY = nil, nil, nil, nil
-	victim.__manor.count = 0
 	if SceneItemsC then SceneItemsC.OnPlayerDeath(sc, victim, killer, collide) end
 	sync_player(victim)
 	local firstKill = false
@@ -452,8 +597,17 @@ local function claim_cell(sc, p, idx, grade, source)
 			end
 		end
 		if victim then
+			if same_team(sc, p, victim) then return false end
 			victim.__manor.count = math.max(0, victim.__manor.count - 1)
-			if victim ~= p and victim.__alive and victim.__x and victim.__y
+			if sc.__team_mode then
+				for _, other in ipairs(sc.__order or {}) do
+					if other ~= p and other.__alive and other.__manor and other.__manor.manorID == previous
+						and other.__x and other.__y
+						and cell(sc, math.floor(other.__x / NODE), math.floor(other.__y / NODE)) == idx then
+						kill_player(sc, other, p, false, "capture", {cell=idx,previousOwner=previous,source=source})
+					end
+				end
+			elseif victim ~= p and victim.__alive and victim.__x and victim.__y
 				and cell(sc, math.floor(victim.__x / NODE), math.floor(victim.__y / NODE)) == idx then
 				kill_player(sc, victim, p, false, "capture", {cell=idx,previousOwner=previous,source=source})
 			end
@@ -469,6 +623,7 @@ end
 local function close_loop(sc, p)
 	local W, H = sc.__W, sc.__H
 	local mid = p.__manor.manorID
+	local score_before = (SceneScore and SceneScore.Enabled(sc)) and SceneScore.GetManorScore(sc, mid) or 0
 	if SceneScore then SceneScore.BeginCapture(sc, p) end
 	-- Native EnterHome removes the closing line and its cross-layer links
 	-- before transferring the enclosed manor cells. Keep geometry for filling.
@@ -497,25 +652,27 @@ local function close_loop(sc, p)
 	local by0 = minY > 0 and (minY - 1) or 0
 	local by1 = maxY < H - 1 and (maxY + 1) or (H - 1)
 	local outside = {}
+	local my_trail = {}
+	for _, tidx in ipairs(p.__trail) do my_trail[tidx] = true end
 	local stack = {}
 	local top = 0
 	for x = bx0, bx1 do
 		local i0 = by0 * W + x
-		if not outside[i0] and trail_arr[i0] ~= pid and owner_arr[i0] ~= mid then
+		if not outside[i0] and not my_trail[i0] and owner_arr[i0] ~= mid then
 			outside[i0] = true; top = top + 1; stack[top] = i0
 		end
 		local i1 = by1 * W + x
-		if not outside[i1] and trail_arr[i1] ~= pid and owner_arr[i1] ~= mid then
+		if not outside[i1] and not my_trail[i1] and owner_arr[i1] ~= mid then
 			outside[i1] = true; top = top + 1; stack[top] = i1
 		end
 	end
 	for y = by0, by1 do
 		local i0 = y * W + bx0
-		if not outside[i0] and trail_arr[i0] ~= pid and owner_arr[i0] ~= mid then
+		if not outside[i0] and not my_trail[i0] and owner_arr[i0] ~= mid then
 			outside[i0] = true; top = top + 1; stack[top] = i0
 		end
 		local i1 = y * W + bx1
-		if not outside[i1] and trail_arr[i1] ~= pid and owner_arr[i1] ~= mid then
+		if not outside[i1] and not my_trail[i1] and owner_arr[i1] ~= mid then
 			outside[i1] = true; top = top + 1; stack[top] = i1
 		end
 	end
@@ -524,25 +681,25 @@ local function close_loop(sc, p)
 		local x, y = idx % W, idx // W
 		if x > bx0 then
 			local ni = idx - 1
-			if not outside[ni] and trail_arr[ni] ~= pid and owner_arr[ni] ~= mid then
+			if not outside[ni] and not my_trail[ni] and owner_arr[ni] ~= mid then
 				outside[ni] = true; top = top + 1; stack[top] = ni
 			end
 		end
 		if x < bx1 then
 			local ni = idx + 1
-			if not outside[ni] and trail_arr[ni] ~= pid and owner_arr[ni] ~= mid then
+			if not outside[ni] and not my_trail[ni] and owner_arr[ni] ~= mid then
 				outside[ni] = true; top = top + 1; stack[top] = ni
 			end
 		end
 		if y > by0 then
 			local ni = idx - W
-			if not outside[ni] and trail_arr[ni] ~= pid and owner_arr[ni] ~= mid then
+			if not outside[ni] and not my_trail[ni] and owner_arr[ni] ~= mid then
 				outside[ni] = true; top = top + 1; stack[top] = ni
 			end
 		end
 		if y < by1 then
 			local ni = idx + W
-			if not outside[ni] and trail_arr[ni] ~= pid and owner_arr[ni] ~= mid then
+			if not outside[ni] and not my_trail[ni] and owner_arr[ni] ~= mid then
 				outside[ni] = true; top = top + 1; stack[top] = ni
 			end
 		end
@@ -572,7 +729,7 @@ local function close_loop(sc, p)
 		if sc.__owner[idx] ~= mid then
 			if claim_cell(sc, p, idx, lineVal, "loop") then gained = gained + 1 end
 		else
-			set_cell(sc, idx, nil, 0)
+			restore_teammate_trail(sc, p, idx)
 		end
 	end
 	p.__trail = {}
@@ -587,9 +744,14 @@ local function close_loop(sc, p)
 	else
 		p.__stats.areaScore = p.__stats.areaScore + gained
 	end
+	if gained > 0 and sc.__timed_match and SceneMatch and type(SceneMatch.AddCaptureScore) == "function" then
+		local score_after = (SceneScore and SceneScore.Enabled(sc)) and SceneScore.GetManorScore(sc, mid) or 0
+		local gained_pts = math.max(gained * 10, score_after - score_before)
+		SceneMatch.AddCaptureScore(p, gained_pts)
+	end
 	-- players that lost everything die
 	for _, o in ipairs(sc.__order) do
-		if o ~= p and o.__alive and o.__manor.count <= 0 then kill_player(sc, o, p, false,"territory") end
+		if o ~= p and o.__alive and not same_team(sc, o, p) and o.__manor.count <= 0 then kill_player(sc, o, p, false,"territory") end
 	end
 end
 
@@ -604,9 +766,11 @@ local function rollback_trail(sc, p, crossing)
 	for index = #trail, keep + 1, -1 do
 		local idx = trail[index]
 		if sc.__trail[idx] == p.__objectID then
-			set_cell(sc, idx, nil, 0)
-			set_val(sc, idx, under[idx] or 0)
-			Host.scene_view:clear_trail_cell(idx)
+			restore_teammate_trail(sc, p, idx)
+			if sc.__trail[idx] == 0 then
+				set_val(sc, idx, under[idx] or 0)
+				Host.scene_view:clear_trail_cell(idx)
+			end
 		end
 		under[idx] = nil
 		trail[index] = nil
@@ -632,9 +796,11 @@ local function enter_node(sc, p, x, y, previous_idx)
 			rollback_trail(sc, p, idx)
 			return
 		end
-		if owner and owner.__alive then kill_player(sc, owner, p, true, "trail") end
+		if owner and owner.__alive and not same_team(sc, owner, p) then kill_player(sc, owner, p, true, "trail") end
 	end
-	if sc.__owner[idx] == p.__manor.manorID then
+	local owner_mid = sc.__owner[idx] or 0
+	local owner_p = owner_mid ~= 0 and sc.__byManor and sc.__byManor[owner_mid] or nil
+	if owner_mid == p.__manor.manorID or (owner_p and same_team(sc, p, owner_p)) then
 		if #p.__trail > 0 then close_loop(sc, p) end
 	else
 		if sc.__trail[idx] ~= p.__objectID then
@@ -697,6 +863,42 @@ local function step_player(sc, p, dtMs)
 	if p.__alive then sync_player(p) end
 end
 
+local AI_RHYTHM_BY_TIER = {
+	[1] = { fault = 0.40, ordinary = 0.35, excellent = 0.18 },
+	[2] = { fault = 0.26, ordinary = 0.34, excellent = 0.26 },
+	[3] = { fault = 0.14, ordinary = 0.26, excellent = 0.34 },
+	[4] = { fault = 0.07, ordinary = 0.15, excellent = 0.38 },
+	[5] = { fault = 0.02, ordinary = 0.08, excellent = 0.26 },
+	[6] = { fault = 0.00, ordinary = 0.03, excellent = 0.15 },
+	[7] = { fault = 0.00, ordinary = 0.01, excellent = 0.09 },
+	[8] = { fault = 0.00, ordinary = 0.00, excellent = 0.04 },
+}
+
+local function sample_ai_rhythm_grade(tier, cfg)
+	if tier then
+		local t = AI_RHYTHM_BY_TIER[math.max(1, math.min(8, math.floor(tier)))]
+		if t then
+			local r = math.random()
+			if r < t.fault then return 3 end
+			r = r - t.fault
+			if r < t.ordinary then return 2 end
+			r = r - t.ordinary
+			if r < t.excellent then return 1 end
+			return 0
+		end
+	end
+	local mean, sigma = (cfg and cfg.rhythmMean) or 1, (cfg and cfg.rhythmSigma) or 1
+	local g
+	for _ = 1, 32 do
+		local u1, u2 = math.max(1e-9, math.random()), math.random()
+		local z = math.sqrt(-2 * math.log(u1)) * math.cos(2 * math.pi * u2)
+		g = math.floor(mean + z * sigma + 0.5)
+		if g >= 0 and g <= 3 then break end
+	end
+	if g < 0 or g > 3 then g = math.max(0, math.min(3, g)) end
+	return g
+end
+
 function CGameScene:Update(dtMs)
 	if not self.__started or self.__match_finished then return end
 	if self.__timed_match and SceneMatch then dtMs = math.min(dtMs, SceneMatch.GetTimeRemain(self)) end
@@ -716,19 +918,7 @@ function CGameScene:Update(dtMs)
 		if fired then
 			for _, p in ipairs(self.__order) do
 				if p.__ai and p.__alive and not self.__planner_pause_ai then
-					-- CAIBase::OnRhythm (0x3309e4): grade = round(GaussRand(mean, sigma)) from ai.txt RhythmGaussian,
-					-- redrawn until 0..3; then speed (non-fault -> HighSpeed) and line valuation like a player's click
-					local cfg = p.__aiCfg or {}
-					local mean, sigma = cfg.rhythmMean or 1, cfg.rhythmSigma or 1
-					local g
-					for _ = 1, 32 do
-						local u1, u2 = math.max(1e-9, math.random()), math.random()
-						local z = math.sqrt(-2 * math.log(u1)) * math.cos(2 * math.pi * u2)
-						g = math.floor(mean + z * sigma + 0.5)
-						if g >= 0 and g <= 3 then break end
-					end
-					if g < 0 or g > 3 then g = math.max(0, math.min(3, g)) end
-					p:RhythmSpeed(g)
+					p:RhythmSpeed(sample_ai_rhythm_grade(self.__match_rank_tier, p.__aiCfg))
 				end
 			end
 		end
@@ -746,7 +936,7 @@ function CGameScene:Update(dtMs)
 		if a.__alive then
 			for j = i + 1, #self.__order do
 				local b = self.__order[j]
-				if a.__alive and b.__alive and (a.__x - b.__x)^2 + (a.__y - b.__y)^2 < NODE^2 then
+				if a.__alive and b.__alive and not same_team(self, a, b) and (a.__x - b.__x)^2 + (a.__y - b.__y)^2 < NODE^2 then
 					local aa, ba = a:GetSimple32Property(9), b:GetSimple32Property(9)
 					if aa > ba and aa > 0 then kill_player(self, b, a, true, "body")
 					elseif ba > aa and ba > 0 then kill_player(self, a, b, true, "body") end
@@ -766,6 +956,48 @@ end
 function CGameScene:UpdateRank()
 	local gm = g_App and g_App:GetGameMain()
 	if not gm or not self.m_pDirectorObj then return end
+	if self.__timed_match and SceneMatch and type(SceneMatch.SyncPlayerScore) == "function" then
+		for _, p in ipairs(self.__order or {}) do
+			SceneMatch.SyncPlayerScore(p)
+		end
+		local entries = {}
+		if self.__team_mode then
+			for tid = 1, 3 do
+				local rep, fallback_rep
+				for _, p in ipairs(self.__order or {}) do
+					if (p.__teamID or 1) == tid then
+						if not fallback_rep then fallback_rep = p end
+						if tid == 1 and p == self.m_pDirectorObj then rep = p; break end
+						if tid ~= 1 and p.__alive and not rep then rep = p end
+					end
+				end
+				rep = rep or fallback_rep
+				if rep then
+					entries[#entries + 1] = {
+						id = rep.__objectID,
+						score = math.max(0, math.floor(SceneMatch.GetTeamArea(self, tid) or 0)),
+					}
+				end
+			end
+		else
+			for _, p in ipairs(self.__order or {}) do
+				local area = (p.__alive and p.__manor and math.max(0, math.floor(p.__manor.count or 0))) or 0
+				entries[#entries + 1] = {
+					id = p.__objectID,
+					score = area,
+				}
+			end
+		end
+		if #entries == 0 then return end
+		local buf = CBufferStream:new()
+		for _, row in ipairs(entries) do
+			buf:WriteUint16(row.id)
+			buf:WriteUint32(row.score)
+		end
+		buf:SetPosition(0)
+		gm:UpdateRank(self.m_pDirectorObj.__objectID, buf, #entries, true)
+		return
+	end
 	local list = {}
 	for _, p in ipairs(self.__order) do if p.__alive then list[#list + 1] = p end end
 	local buf = CBufferStream:new()
@@ -793,6 +1025,13 @@ local function load_ai()
 			AI_TABLE[tonumber(c[1])] = { think = num(3), changeDir = num(4), enclose = num(5), expand = num(6), attack = num(7),
 				rhythmMean = tonumber(rg1) or 1, rhythmSigma = tonumber(rg2) or 1 }
 		end
+	end
+end
+
+if SceneSim then
+	SceneSim.get_ai_cfg = function(nAIID)
+		load_ai()
+		return AI_TABLE[nAIID] or AI_TABLE[1]
 	end
 end
 
@@ -858,11 +1097,53 @@ local function ai_think(p, dtMs)
 	end
 end
 
-function CGameScene:SpawnAI(nAIID)
+function CGameScene:SpawnAI(nAIID, teamID, teamSlot)
 	if free_player_colour(self) == nil then return nil end
 	load_ai()
 	local cfg = AI_TABLE[nAIID] or AI_TABLE[1]
 	local W, H = self.__W, self.__H
+	local function pick_ai_equip(oid)
+		local eid = 0
+		if CAIEquipConfig and CAIEquipConfig.Inst then
+			local ok, inst = pcall(CAIEquipConfig.Inst, CAIEquipConfig)
+			if ok and inst and type(inst.GetAIEquipID) == "function" then
+				local ok2, v = pcall(inst.GetAIEquipID, inst, 0, 0, oid, false)
+				if ok2 and tonumber(v) and tonumber(v) > 0 then eid = tonumber(v) end
+			end
+		end
+		if eid == 0 then
+			eid = FALLBACK_AI_SKINS[((oid - 1) % #FALLBACK_AI_SKINS) + 1]
+		end
+		return eid
+	end
+	if self.__team_mode and teamID then
+		local hx, hy = self:GetTeamHome(teamID)
+		local sx, sy = self:GetTeamSpawnCell(teamID, teamSlot or 1)
+		local id = self:AllocObjectID(true)
+		local prof = (SceneMatch and type(SceneMatch.GetTeamSlotProfile) == "function")
+			and SceneMatch.GetTeamSlotProfile(teamID, teamSlot) or nil
+		local equip_id = (prof and tonumber(prof.equipID) and tonumber(prof.equipID) > 0) and tonumber(prof.equipID) or pick_ai_equip(id)
+		local names = { "小粉刷", "油漆匠", "涂鸦王", "刷刷刷", "彩虹侠", "大漆桶", "墙绘师", "喷漆手", "调色盘", "滚筒哥" }
+		local ai_nick = (prof and prof.nick and prof.nick ~= "") and prof.nick or (names[(id % #names) + 1] .. id)
+		local ai_skill = (prof and tonumber(prof.skillID)) or 0
+		local ctx = self:CreatePlayerContex(0, 0, 0, equip_id, 0, ai_skill, {}, 0, 1, {}, {}, ai_nick, 0, 1)
+		local p = self:AddPlayer(id, ctx, CPos16:new(sx * NODE + 8, sy * NODE + 8), 80, teamID, teamSlot)
+		if not p then return nil end
+		if SceneAI then
+			p.__aiCfg = cfg; p.__homeX, p.__homeY = hx, hy
+			SceneAI.SetPlayerConfig(p, nAIID)
+			p.__ai = SceneAI.Think
+		else
+			p.__ai = ai_think; p.__aiCfg = cfg; p.__homeX, p.__homeY = hx, hy
+		end
+		p:StartUp(equip_id)
+		local tier = tonumber(self.__match_rank_tier) or 0
+		if tier >= 4 then
+			p.__speedup = true
+			p.__lastGrade = tier >= 7 and 0 or 1
+		end
+		return p
+	end
 	for _ = 1, 30 do
 		local x, y = math.random(6, W - 7), math.random(6, H - 7)
 		local ok = true
@@ -871,8 +1152,9 @@ function CGameScene:SpawnAI(nAIID)
 		end end
 		if ok then
 			local id = self:AllocObjectID(true)
+			local equip_id = pick_ai_equip(id)
 			local names = { "小粉刷", "油漆匠", "涂鸦王", "刷刷刷", "彩虹侠", "大漆桶", "墙绘师", "喷漆手", "调色盘", "滚筒哥" }
-			local ctx = self:CreatePlayerContex(0, 0, 0, 0, 0, 0, {}, 0, 1, {}, {}, names[(id % #names) + 1] .. id, 0, 1)
+			local ctx = self:CreatePlayerContex(0, 0, 0, equip_id, 0, 0, {}, 0, 1, {}, {}, names[(id % #names) + 1] .. id, 0, 1)
 			local p = self:AddPlayer(id, ctx, CPos16:new(x * NODE + 8, y * NODE + 8), 80)
 			if SceneAI then
 				p.__aiCfg = cfg; p.__homeX, p.__homeY = x, y
@@ -881,7 +1163,12 @@ function CGameScene:SpawnAI(nAIID)
 			else
 				p.__ai = ai_think; p.__aiCfg = cfg; p.__homeX, p.__homeY = x, y
 			end
-			p:StartUp(0)
+			p:StartUp(equip_id)
+			local tier = tonumber(self.__match_rank_tier) or 0
+			if tier >= 4 then
+				p.__speedup = true
+				p.__lastGrade = tier >= 7 and 0 or 1
+			end
 			return p
 		end
 	end

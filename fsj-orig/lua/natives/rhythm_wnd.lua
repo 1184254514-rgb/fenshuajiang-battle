@@ -795,9 +795,7 @@ function Rhythm:ShowConBeat(count, _grade)
     self:_effectText(self._comboNumber, "fx/cfg/combo.eft", tostring(count), 1000)
     self._comboLabel:RemoveAllEffects()
     self._comboLabel:AddEffect("fx/cfg/perfegt.eft", "fx/combo", "", 1000)
-    if not Rhythm.Config.fontWriter then
-        self:_temporaryText(self._comboLabel, Rhythm.Config.comboLabel, 1000)
-    end
+    self._comboLabel:SetWndText("")
 
     local player = self:_player()
     if not player then return end
@@ -821,9 +819,7 @@ function Rhythm:ShowConBeat(count, _grade)
         self._skillLabel:RemoveAllEffects()
         self._skillLabel:AddEffect(
             "fx/cfg/jineng_jiacheng_zi.eft", "fx/zi_xiao", "", 1000)
-        if not Rhythm.Config.fontWriter then
-            self:_temporaryText(self._skillLabel, Rhythm.Config.skillLabel, 1000)
-        end
+        self._skillLabel:SetWndText("")
         self:_effectText(self._skillNumber, "fx/cfg/jineng_jiacheng_xiao.eft",
             "+" .. percentage .. "%", 1000)
     end

@@ -159,9 +159,6 @@ func _ready() -> void:
 	entry.size = Vector2(183, 75)
 	entry.pivot_offset = entry.size * 0.5
 	entry.pressed.connect(func(): opened = true)
-	var lan_sheen := LoginButtonSheen.new()
-	lan_sheen.name = "LoginButtonSheen"
-	entry.add_child(lan_sheen)
 	add_child(entry)
 	entry.hide()
 	layer = ColorRect.new()
@@ -203,10 +200,6 @@ func _ensure_login_btn_fx(btn: Control) -> void:
 	if btn == null or not is_instance_valid(btn):
 		return
 	btn.pivot_offset = btn.size * 0.5
-	if btn.get_node_or_null("LoginButtonSheen") == null:
-		var sheen := LoginButtonSheen.new()
-		sheen.name = "LoginButtonSheen"
-		btn.add_child(sheen)
 	if not _login_signals_bound:
 		_login_signals_bound = true
 		btn.mouse_entered.connect(func(): _login_hovered = true)
@@ -217,36 +210,14 @@ func _ensure_login_btn_fx(btn: Control) -> void:
 			elif ev is InputEventScreenTouch:
 				_login_pressed = ev.pressed)
 
-func _animate_login_buttons(delta: float) -> void:
-	if not entry.visible:
-		return
-	_login_anim_t += delta
-	var k := 1.0 - exp(-22.0 * delta)
-	var breath := 1.0 + 0.018 * sin(_login_anim_t * 2.6)
-	var sweep_cycle := fmod(_login_anim_t, 3.2)
-	var login_phase := sweep_cycle / 0.65 if sweep_cycle < 0.65 else -1.0
-	var lan_sweep := fmod(_login_anim_t + 0.25, 3.2)
-	var lan_phase := lan_sweep / 0.65 if lan_sweep < 0.65 else -1.0
-
+func _animate_login_buttons(_delta: float) -> void:
 	if _cached_login_btn != null and is_instance_valid(_cached_login_btn) and _cached_login_btn.is_visible_in_tree():
 		_ensure_login_btn_fx(_cached_login_btn)
-		var target_s := 0.93 if _login_pressed else (1.06 if _login_hovered else breath)
-		_login_btn_scale = lerpf(_login_btn_scale, target_s, k)
-		_cached_login_btn.scale = Vector2(_login_btn_scale, _login_btn_scale)
-		_cached_login_btn.modulate = Color(1.07, 1.07, 1.07, 1.0) if (_login_hovered and not _login_pressed) else Color.WHITE
-		var ls := _cached_login_btn.get_node_or_null("LoginButtonSheen") as LoginButtonSheen
-		if ls != null:
-			ls.phase = login_phase
-			ls.queue_redraw()
-
-	entry.pivot_offset = entry.size * 0.5
-	var lan_target := 0.93 if entry.is_pressed() else (1.06 if entry.is_hovered() else breath)
-	_lan_btn_scale = lerpf(_lan_btn_scale, lan_target, k)
-	entry.scale = Vector2(_lan_btn_scale, _lan_btn_scale)
-	var es := entry.get_node_or_null("LoginButtonSheen") as LoginButtonSheen
-	if es != null:
-		es.phase = lan_phase
-		es.queue_redraw()
+		_cached_login_btn.scale = Vector2.ONE
+		_cached_login_btn.modulate = Color(1.06, 1.06, 1.06, 1.0) if (_login_hovered and not _login_pressed) else Color.WHITE
+	if entry != null and is_instance_valid(entry):
+		entry.pivot_offset = entry.size * 0.5
+		entry.scale = Vector2.ONE
 
 func _process(delta: float) -> void:
 	_animate_login_buttons(delta)

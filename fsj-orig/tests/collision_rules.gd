@@ -93,7 +93,7 @@ func _ready() -> void:
 	check(lua("return g_App.__scene.__order[2].__manor.count") == 0, "death removes remaining remote territory")
 	check(lua("local sc=g_App.__scene;return sc.__owner[22*sc.__W+22]==sc.__order[1].__manor.manorID") == true, "captured cell remains owned by captor after victim cleanup")
 	check(lua("local sc=g_App.__scene;return sc.__owner[60*sc.__W+60]") == 0, "uncaptured remote territory clears on death")
-	check(lua("local sc=g_App.__scene;return SceneMatch.RespawnRemaining(sc,sc.__order[2])") == 3000, "capture uses existing local three-second respawn")
+	check(lua("local sc=g_App.__scene;return SceneMatch.RespawnRemaining(sc,sc.__order[2])") == 5000, "capture uses existing local five-second respawn")
 	check(lua("local sc=g_App.__scene;return SceneMatch.Respawn(sc,sc.__order[2]) and sc.__order[2].__alive") == true, "captured player can respawn normally")
 	# Capture is not a new blanket kill for every head or line inside a polygon.
 	lua("local a,b=CollisionFixture('empty');CollisionClose()")
@@ -139,7 +139,7 @@ func _ready() -> void:
 	""")
 	check(lua("return g_App:GetDirector().__last_death.reason") == "capture", "same rule applies to human director")
 	var text = str(lua("return g_App:GetGameMain().m_pWndTyro.m_wndContent:GetWndText()"))
-	check(text.contains("脚下领地被圈占") and text.contains("圈地者") and text.contains("3秒后重生"), "original hint distinguishes capture from full territory loss")
+	check(text.contains("脚下领地被圈占") and text.contains("圈地者") and text.contains("5秒后重生"), "original hint distinguishes capture from full territory loss")
 	var report = JSON.parse_string(FileAccess.get_file_as_string("user://collision_rules_death.json"))
 	check(report is Dictionary and report.get("reason") == "capture" and report.get("source") == "loop", "persisted capture event identifies actual source")
 	check(report is Dictionary and int(report.get("contactCell", -1)) == 22 * int(lua("return g_App.__scene.__W")) + 22, "event identifies the exact captured cell")

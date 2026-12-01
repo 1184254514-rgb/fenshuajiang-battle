@@ -116,14 +116,14 @@ local ok, problem = pcall(function()
         inserted = inserted + 1
     end
     M.OnPlayerDeath(again, dead, nil)
-    equal(M.RespawnRemaining(again, dead), 3000, "three second respawn delay")
-    again.__time = 2999
-    M.Tick(again, 2999)
+    equal(M.RespawnRemaining(again, dead), 5000, "five second respawn delay")
+    again.__time = 4999
+    M.Tick(again, 4999)
     equal(dead.__alive, false, "dead identity does not respawn early")
     equal(M.RespawnRemaining(again, dead), 1, "one millisecond respawn countdown")
-    again.__time = 3000
+    again.__time = 5000
     M.Tick(again, 1)
-    equal(dead.__alive, true, "identity respawns at three seconds")
+    equal(dead.__alive, true, "identity respawns at five seconds")
     equal(dead.__objectID, 42, "respawn keeps same object id")
     equal(dead.__manor.colorID, 6, "respawn keeps manor color")
     equal(dead.__stats.killCount, 5, "respawn preserves kills")

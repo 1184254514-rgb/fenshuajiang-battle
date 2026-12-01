@@ -1,4 +1,11 @@
-; 粉刷匠 original-faithful rebuild (Godot 4). Claude.
+; Engine configuration file.
+; It's best edited using the editor UI and not directly,
+; since the parameters that go here are not all obvious.
+;
+; Format:
+;   [section] ; section goes between []
+;   param=value ; assign values to parameters
+
 config_version=5
 
 [application]
@@ -12,13 +19,6 @@ config/features=PackedStringArray("4.7", "GL Compatibility")
 window/size/viewport_width=1280
 window/size/viewport_height=720
 window/stretch/mode="canvas_items"
-window/stretch/aspect="keep"
-
-[rendering]
-
-renderer/rendering_method="gl_compatibility"
-renderer/rendering_method.mobile="gl_compatibility"
-textures/canvas_textures/default_texture_filter=1
 
 [editor_plugins]
 
@@ -27,3 +27,8 @@ enabled=PackedStringArray("res://addons/lan_export/plugin.cfg", "res://addons/pl
 [lua_gdextension]
 
 lua_script_language/script_import_map={}
+
+[rendering]
+
+renderer/rendering_method="gl_compatibility"
+renderer/rendering_method.mobile="gl_compatibility"

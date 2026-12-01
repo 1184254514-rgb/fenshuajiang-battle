@@ -40,6 +40,29 @@ static var blend_overrides: Dictionary = {}
 static var _canvas_materials: Dictionary = {}
 static var _shaders: Dictionary = {}
 static var _meshes: Dictionary = {}
+static var _opaque_black_cache: Dictionary = {}
+
+
+static func _is_opaque_black_bg(tex: Texture2D) -> bool:
+	if tex == null:
+		return false
+	var tid: int = tex.get_instance_id()
+	if _opaque_black_cache.has(tid):
+		return bool(_opaque_black_cache[tid])
+	var result := false
+	var img: Image = tex.get_image()
+	if img != null and not img.is_empty():
+		var w := img.get_width()
+		var h := img.get_height()
+		if w >= 2 and h >= 2:
+			result = true
+			for pt in [Vector2i(0, 0), Vector2i(w - 1, 0), Vector2i(0, h - 1), Vector2i(w - 1, h - 1)]:
+				var c: Color = img.get_pixelv(pt)
+				if c.a < 0.98 or maxf(c.r, maxf(c.g, c.b)) > 0.12:
+					result = false
+					break
+	_opaque_black_cache[tid] = result
+	return result
 
 const COLOR_SHADER: String = """
 uniform float hue_turns = 0.0;
@@ -306,6 +329,8 @@ class CanvasQuad extends Node2D:
 		texture_repeat = CanvasItem.TEXTURE_REPEAT_ENABLED
 		z_index = clampi(int(packet["order"]), -4096, 4095)
 		var mode: String = EffectRender.blend_name(int(packet["blend"]))
+		if mode == "mix" and EffectRender._is_opaque_black_bg(packet["texture"] as Texture2D):
+			mode = "add"
 		var rectangle: Rect2 = EffectRender.effective_uv(packet)
 		if EffectRender.needs_shader(packet):
 			if _shader_material == null:
@@ -359,10 +384,15 @@ class WorldQuad extends MeshInstance3D:
 	var _shader_material: ShaderMaterial
 
 	func update_quad(packet: Dictionary, parent_inverse: Transform3D) -> void:
+		if packet.get("texture") == null:
+			visible = false
+			return
 		mesh = EffectRender.quad_mesh(int(packet["strips"]))
 		transform = parent_inverse * Transform3D(packet["xf"])
 		cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		var mode: String = EffectRender.blend_name(int(packet["blend"]))
+		if mode == "mix" and EffectRender._is_opaque_black_bg(packet["texture"] as Texture2D):
+			mode = "add"
 		var depth: int = int(packet["depth"])
 		var priority: int = clampi(int(packet["order"]), -128, 127)
 		var rectangle: Rect2 = EffectRender.effective_uv(packet)

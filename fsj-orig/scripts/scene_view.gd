@@ -105,6 +105,18 @@ var room_type := 0   # scene room type (0 endless; 2/8/10 team kinds), set by na
 func set_area_ratio(r: float) -> void:
 	area_ratio = r
 
+func trigger_skill_vfx(_id: int, _skill_id: int, _lifetime_ms: int, _cells_csv: String = "") -> bool:
+	return false
+
+func clear_skill_vfx(_id: int) -> void:
+	pass
+
+func sync_skill_vfx_duration(_id: int, _remaining_ms: int) -> void:
+	pass
+
+func set_killer_mark(_id: int, _spectating: bool = false) -> void:
+	pass
+
 func set_follow(id: int) -> void:
 	follow_id = id
 	if players.has(id):

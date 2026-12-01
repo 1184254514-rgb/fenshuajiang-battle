@@ -93,11 +93,43 @@ static func clear_caches() -> void:
 
 
 const _TEX_FALLBACKS := {
-	"res://assets/fx/tex/new_note_02_a.png": "res://assets/fx/tex/new_note_01a.png",
-	"res://assets/fx/tex/new_note_02.png": "res://assets/fx/tex/new_note_01.png",
 	"res://assets/fx/tex/magic0150_4.png": "res://assets/fx/tex/magic0150.png",
 	"res://assets/fx/tex/glo_150.png": "res://assets/fx/tex/glow010.png",
 }
+
+const _BLACK_KEY_PATHS := {
+	"res://assets/fx/tex/new_note_02.png": "res://assets/fx/tex/new_note_01.png",
+	"res://assets/fx/tex/new_note_02_a.png": "res://assets/fx/tex/new_note_01.png",
+}
+
+
+static func _strip_black_bg(tex: Texture2D) -> Texture2D:
+	if tex == null:
+		return null
+	var img: Image = tex.get_image()
+	if img == null or img.is_empty():
+		return tex
+	img = img.duplicate() as Image
+	img.convert(Image.FORMAT_RGBA8)
+	const FLOOR := 0.085
+	var w := img.get_width()
+	var h := img.get_height()
+	for y in range(h):
+		for x in range(w):
+			var c := img.get_pixel(x, y)
+			var lum := maxf(c.r, maxf(c.g, c.b))
+			if lum <= FLOOR:
+				img.set_pixel(x, y, Color(0, 0, 0, 0))
+			else:
+				var inv := 1.0 - FLOOR
+				var scale := clampf((lum - FLOOR) / inv, 0.0, 1.0)
+				img.set_pixel(x, y, Color(
+					maxf(0.0, c.r - FLOOR) / inv,
+					maxf(0.0, c.g - FLOOR) / inv,
+					maxf(0.0, c.b - FLOOR) / inv,
+					clampf(scale * 1.4, 0.0, 1.0)
+				))
+	return ImageTexture.create_from_image(img)
 
 
 static func texture_at(path: String) -> Texture2D:
@@ -111,6 +143,10 @@ static func texture_at(path: String) -> Texture2D:
 			var seq_path := path.substr(0, path.length() - 4) + "_00000.png"
 			if ResourceLoader.exists(seq_path):
 				texture = ResourceLoader.load(seq_path) as Texture2D
+		if texture == null and _BLACK_KEY_PATHS.has(path):
+			var src_path: String = _BLACK_KEY_PATHS[path]
+			if ResourceLoader.exists(src_path):
+				texture = _strip_black_bg(ResourceLoader.load(src_path) as Texture2D)
 		if texture == null and _TEX_FALLBACKS.has(path):
 			var fb: String = _TEX_FALLBACKS[path]
 			if ResourceLoader.exists(fb):

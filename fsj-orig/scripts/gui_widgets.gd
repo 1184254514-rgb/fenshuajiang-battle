@@ -1634,7 +1634,13 @@ func clear_placeholder_images() -> void:
 
 
 func _captures_click() -> bool:
-	return _is_button() or _is_check_button() or _is_scrollable() or _edit_control != null or _list_owner != null
+	if _is_button() or _is_check_button() or _is_scrollable() or _edit_control != null or _list_owner != null:
+		return true
+	if (style_flags & GuiDraw.WS_MSGTRANSPT) == 0 and size.x >= 900.0 and size.y >= 500.0:
+		var rs := GuiDraw.resolve_state(self, state)
+		if rs >= 0 and rs < images_by_state.size() and images_by_state[rs] is Array and not (images_by_state[rs] as Array).is_empty():
+			return true
+	return false
 
 
 func _is_check_button() -> bool:
@@ -1700,7 +1706,7 @@ func _pressed_state() -> int:
 func _set_visual_state(is_hovered: bool) -> void:
 	if not enabled:
 		set_state(7 if _is_check_button() and not checked else 3)
-	elif _pressed:
+	elif _pressed and _is_button():
 		set_state(_pressed_state())
 	elif is_hovered and _is_button():
 		set_state(_hover_state())

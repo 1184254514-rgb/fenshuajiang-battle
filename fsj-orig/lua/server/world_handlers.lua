@@ -566,37 +566,29 @@ function FakeWorld.GetRankInfo(stars)
 	return { stars = s, tier = tier, name = name, row = row }
 end
 
-function FakeWorld.ApplyMatchRank(rank)
+function FakeWorld.ApplyMatchRank(rank, is_team)
 	local profile = ensure_profile()
 	local before = math.max(0, math.floor(number(profile.stars, 0)))
-	local r = math.max(1, math.min(10, math.floor(number(rank, 10))))
 	local row = star_row_for(before)
 	local delta = 0
-	if row then
-		delta = math.floor(number(row["nL" .. tostring(r)], 0))
+	if is_team then
+		local r = math.max(1, math.min(3, math.floor(number(rank, 3))))
+		if row then
+			delta = math.floor(number(row["nT" .. tostring(r)], 0))
+		else
+			delta = r == 1 and 1 or (r == 3 and -1 or 0)
+		end
 	else
-		delta = r <= 2 and 1 or (r >= 7 and -1 or 0)
+		local r = math.max(1, math.min(10, math.floor(number(rank, 10))))
+		if row then
+			delta = math.floor(number(row["nL" .. tostring(r)], 0))
+		else
+			delta = r <= 2 and 1 or (r >= 7 and -1 or 0)
+		end
 	end
 	local after = math.max(0, before + delta)
-	profile.stars = after
-	FakeWorld.Save()
-	local db = g_App and g_App.m_CharContext
-	local base = db and db.m_CharBaseData
-	if base then
-		if type(base.SetAllStar) == "function" then pcall(base.SetAllStar, base, after) end
-		if type(base.SetLadderStarChangeTime) == "function" then pcall(base.SetLadderStarChangeTime, base, os.time()) end
-	end
-	local season = value(db, "m_SeasonStarNum")
-	if season then
-		local count = get_data_max(season, 36)
-		local cur_season = (g_App and type(g_App.GetCurLadderSeason) == "function" and tonumber(g_App:GetCurLadderSeason())) or 0
-		set_data(season, cur_season % math.max(1, count), after)
-		set_data(season, 0, after)
-	end
-	local gs = g_App and g_App.GetGameStart and g_App:GetGameStart()
-	if gs and type(gs.RefreshLadder) == "function" then pcall(gs.RefreshLadder, gs) end
-	local info = FakeWorld.GetRankInfo(after)
-	return { before = before, after = after, delta = after - before, tier = info.tier, name = info.name }
+	local info = FakeWorld.SetLadderStars(after)
+	return { before = before, after = info.stars, delta = info.stars - before, tier = info.tier, name = info.name }
 end
 
 local function class_named(name)
@@ -848,6 +840,48 @@ local function fill_resource_block(db, profile)
 			notify_block(db, block, "m_Resource", { idx })
 		end
 	end
+end
+
+function FakeWorld.AddResources(delta_gold, delta_diamond)
+	local profile = ensure_profile()
+	profile.resources = profile.resources or {}
+	local dg = math.floor(number(delta_gold, 0))
+	local dd = math.floor(number(delta_diamond, 0))
+	if dg ~= 0 then
+		profile.resources.gold = math.max(0, math.floor(number(profile.resources.gold, 0)) + dg)
+		profile.resources.rainbowGold = math.max(0, math.floor(number(profile.resources.rainbowGold, 0)) + dg)
+		profile.resources.skillGold = math.max(0, math.floor(number(profile.resources.skillGold, 0)) + dg)
+	end
+	if dd ~= 0 then
+		profile.resources.diamond = math.max(0, math.floor(number(profile.resources.diamond, 0)) + dd)
+	end
+	local db = g_App and g_App.m_CharContext
+	if db then fill_resource_block(db, profile) end
+	FakeWorld.Save()
+	return profile.resources
+end
+
+function FakeWorld.SetLadderStars(new_stars)
+	local profile = ensure_profile()
+	local after = math.max(0, math.min(72, math.floor(number(new_stars, 0))))
+	profile.stars = after
+	FakeWorld.Save()
+	local db = g_App and g_App.m_CharContext
+	local base = db and db.m_CharBaseData
+	if base then
+		if type(base.SetAllStar) == "function" then pcall(base.SetAllStar, base, after) end
+		if type(base.SetLadderStarChangeTime) == "function" then pcall(base.SetLadderStarChangeTime, base, os.time()) end
+	end
+	local season = value(db, "m_SeasonStarNum")
+	if season then
+		local count = get_data_max(season, 36)
+		local cur_season = (g_App and type(g_App.GetCurLadderSeason) == "function" and tonumber(g_App:GetCurLadderSeason())) or 0
+		set_data(season, cur_season % math.max(1, count), after)
+		set_data(season, 0, after)
+	end
+	local gs = g_App and g_App.GetGameStart and g_App:GetGameStart()
+	if gs and type(gs.RefreshLadder) == "function" then pcall(gs.RefreshLadder, gs) end
+	return FakeWorld.GetRankInfo(after)
 end
 
 local function set_treasure_box_block(db, profile)
@@ -1342,6 +1376,8 @@ H.CDeclaration = function(conn)
 	respond(conn, "CAnswerDeclaration", { m_tblDeclaration = {} })
 end
 
+local refresh_active_team_ui
+
 H.CRename = function(conn, msg)
 	local profile = ensure_profile()
 	local nickname = value(msg, "m_szCharName")
@@ -1357,6 +1393,7 @@ H.CRename = function(conn, msg)
 	set_member(db, "m_CharBaseData", "NickName", nickname)
 	set_member(db, "m_CharBaseData", "RenameNum", profile.renameNum)
 	FakeWorld.Save()
+	if refresh_active_team_ui then refresh_active_team_ui() end
 	respond(conn, "CAnswerModifyCharName", { m_nResult = 0, m_szCharName = nickname })
 end
 
@@ -1366,6 +1403,7 @@ H.CChangeHeadIcon = function(conn, msg)
 	profile.headIcon = index
 	set_member(get_main_db(), "m_CharBaseData", "CurHeadIcon", index)
 	FakeWorld.Save()
+	if refresh_active_team_ui then refresh_active_team_ui() end
 	respond(conn, "CAnswerChangeHeadIcon", { m_nIndex = index, m_nResult = 0 })
 end
 
@@ -1694,6 +1732,7 @@ H.CAlterUseSkill = function(_, msg)
 	p.curSkill = id
 	set_member(get_main_db(), "m_CharBaseData", "SkillID", id)
 	sync_scene_skills(p)
+	if refresh_active_team_ui then refresh_active_team_ui() end
 	FakeWorld.Save()
 end
 
@@ -1725,6 +1764,7 @@ H.CAlterPassiveSkill = function(_, msg)
 	p.passiveSkillsCustomized = true
 	set_passive_block(get_main_db(), p, true)
 	sync_scene_skills(p)
+	if refresh_active_team_ui then refresh_active_team_ui() end
 	FakeWorld.Save()
 end
 
@@ -2004,27 +2044,101 @@ local function build_local_team(nType)
 	local account_id = (g_App and g_App.GetAccountID and g_App:GetAccountID()) or 10001
 	local nick = (b and b.GetNickName and b:GetNickName()) or "player"
 	local head_icon = math.max(0, ((b and b.GetCurHeadIcon and b:GetCurHeadIcon()) or 1) - 1)
-	local star = (b and b.GetCurLadderStar and b:GetCurLadderStar()) or 1
+	local star = FakeWorld.GetLadderStars() or (g_App and g_App.GetCurLadderStar and g_App:GetCurLadderStar()) or 7
 	local skill_id = (SceneSkills and SceneSkills.selected) or (b and b.GetSkillID and b:GetSkillID()) or 1
 	if not (g_tblTabFile and g_tblTabFile.skill and g_tblTabFile.skill[skill_id]) then skill_id = 1 end
+	local members = {
+		[0] = {
+			nAccountID = account_id,
+			szName = nick,
+			nCurHeadIcon = head_icon,
+			nCurLadderStar = star,
+			nSkillID = skill_id,
+			bCaptain = true,
+			bReady = true,
+			nPos = 0,
+		},
+	}
+	local count = 1
+	local is_team_lobby = (nType == eMRT_Team or nType == eMRT_TeamSecret)
+	if is_team_lobby then
+		local bot_defs = {
+			{ name = "调色盘", skill = 1 },
+			{ name = "喷漆手", skill = 2 },
+			{ name = "彩虹侠", skill = 5 },
+		}
+		local icon_candidates = {}
+		for ic = 0, 5 do
+			if ic ~= head_icon then icon_candidates[#icon_candidates + 1] = ic end
+		end
+		for idx = 1, 3 do
+			local bd = bot_defs[idx]
+			local sk = bd.skill
+			if not (g_tblTabFile and g_tblTabFile.skill and g_tblTabFile.skill[sk]) then sk = 1 end
+			members[idx] = {
+				nAccountID = account_id + idx,
+				szName = bd.name,
+				nCurHeadIcon = icon_candidates[idx] or (idx % 4),
+				nCurLadderStar = star,
+				nSkillID = sk,
+				bCaptain = false,
+				bReady = true,
+				nPos = idx,
+			}
+		end
+		count = 4
+		if SceneMatch and type(SceneMatch.SetTeamRoster) == "function" then
+			SceneMatch.SetTeamRoster(members)
+		end
+	elseif SceneMatch and type(SceneMatch.SetTeamRoster) == "function" then
+		SceneMatch.SetTeamRoster(nil)
+	end
 	return {
 		nTeamID = 100001,
 		nType = nType,
-		nCount = 1,
-		members = {
-			[0] = {
-				nAccountID = account_id,
-				szName = nick,
-				nCurHeadIcon = head_icon,
-				nCurLadderStar = star,
-				nSkillID = skill_id,
-				bCaptain = true,
-				bReady = true,
-				nPos = 0,
-			},
-		},
+		nCount = count,
+		members = members,
 	}
 end
+
+refresh_active_team_ui = function()
+	local gs = g_App and g_App.GetGameStart and g_App:GetGameStart()
+	if active_team_type ~= nil then
+		local team = build_local_team(active_team_type)
+		local wnd = gs and gs.GetTeamWnd and gs:GetTeamWnd(active_team_type)
+		if wnd then
+			wnd.m_pTeam = team
+			if (active_team_type == eMRT_Limit or active_team_type == eMRT_Team)
+				and wnd.m_pTeamMatchWnd and wnd.m_pTeamMatchWnd.RefreshTeam then
+				wnd.m_pTeamMatchWnd:RefreshTeam(team)
+			elseif (active_team_type == eMRT_LimitSecret or active_team_type == eMRT_TeamSecret)
+				and wnd.m_pTeamSecretMatchWnd and wnd.m_pTeamSecretMatchWnd.RefreshTeam then
+				wnd.m_pTeamSecretMatchWnd:RefreshTeam(team)
+			end
+		end
+	end
+	if CPlayerRoomMemberInfoMgr and CPlayerRoomMemberInfoMgr.Instance then
+		local mgr = CPlayerRoomMemberInfoMgr:Instance()
+		if mgr and mgr.IsInTeam and mgr:IsInTeam() then
+			local members = mgr.GetMemberData and mgr:GetMemberData()
+			local acc = (g_App and g_App.GetAccountID and g_App:GetAccountID()) or 10001
+			local b = g_App and g_App.m_CharContext and g_App.m_CharContext.m_CharBaseData
+			local sid = (SceneSkills and SceneSkills.selected) or (b and b.GetSkillID and b:GetSkillID()) or 3
+			if type(members) == "table" then
+				for i = 0, (mgr:GetCount() or 0) - 1 do
+					local m = members[i]
+					if m and m.nAccountID == acc then
+						m.nSkillID = sid
+					end
+				end
+			end
+			if gs and gs.m_pWndRace and gs.m_pWndRace.IsShow and gs.m_pWndRace:IsShow() and gs.m_pWndRace.ShowRaceMemberInfo then
+				gs.m_pWndRace:ShowRaceMemberInfo()
+			end
+		end
+	end
+end
+FakeWorld.RefreshActiveTeamUI = refresh_active_team_ui
 
 H.CCreateTeam = function(_conn, msg)
 	local nType = msg and msg.nType or eMRT_Team or 1
@@ -2043,13 +2157,14 @@ end
 
 H.CStartMatchTeam = function()
 	local gs = g_App and g_App.GetGameStart and g_App:GetGameStart()
+	local is_team = active_team_type == eMRT_Team or active_team_type == eMRT_TeamSecret
 	if gs and active_team_type ~= nil and gs.GetTeamWnd then
 		local wnd = gs:GetTeamWnd(active_team_type)
 		if wnd and wnd.ShowWnd then wnd:ShowWnd(false) end
 	end
 	if g_App and g_App.WaitMsg then g_App:WaitMsg(false) end
 	if SceneMatch and SceneMatch.Start then
-		SceneMatch.Start()
+		SceneMatch.Start(nil, is_team)
 	end
 end
 

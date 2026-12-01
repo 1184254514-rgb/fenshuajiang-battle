@@ -9,6 +9,7 @@ var api: LuaApi
 var root_wnd: GuiRuntime.GuiWnd
 var scene_view: SceneView3D
 var lan_session: Node
+var _overlays: Array[Control] = []
 var _tick_fn
 var _item_animation_fn
 var _tick_errors := 0
@@ -81,6 +82,8 @@ class LuaApi extends RefCounted:
 		if pick.has("m"):
 			host.scene_view.music_row = pick.get("row", {})
 			host.scene_view.start_music(String(pick["m"]), String(pick["r"]))
+			if audio != null:
+				audio._sync_scene_music()
 	func parse_json(text: String):
 		var parser=JSON.new()
 		if parser.parse(text)!=OK: return null
@@ -113,6 +116,9 @@ class LuaApi extends RefCounted:
 			parent.add_child(w)
 		else:
 			host.root_ui.add_child(w)
+			for ov in host._overlays:
+				if is_instance_valid(ov) and ov.get_parent() == host.root_ui:
+					host.root_ui.move_child(ov, -1)
 		return w
 
 func start(ui_root: Control) -> bool:
@@ -129,6 +135,7 @@ func start(ui_root: Control) -> bool:
 	api.scene_view = scene_view
 	var audio_host := AudioHost.new()
 	add_child(audio_host)
+	audio_host.bind_scene_view(scene_view)
 	api.audio = audio_host
 	lua.globals["Host"] = api
 	_register_core()
@@ -146,7 +153,8 @@ func start(ui_root: Control) -> bool:
 	lan_session.name = "LanSession"
 	lan_session.host = self
 	add_child(lan_session)
-	for overlay_path in ["res://scripts/skill_hud.gd", "res://scripts/match_hud.gd", "res://scripts/lan_hud.gd", "res://scripts/planner_hud.gd"]:
+	_overlays.clear()
+	for overlay_path in ["res://scripts/skill_hud.gd", "res://scripts/skill_preview_hud.gd", "res://scripts/match_hud.gd", "res://scripts/lan_hud.gd", "res://scripts/planner_hud.gd"]:
 		if ResourceLoader.exists(overlay_path):
 			var overlay_script = load(overlay_path)
 			if overlay_script == null:
@@ -154,6 +162,7 @@ func start(ui_root: Control) -> bool:
 			var overlay = overlay_script.new()
 			overlay.host = self
 			ui_root.add_child(overlay)
+			_overlays.append(overlay)
 	return true
 
 func _hook_dispatch() -> void:

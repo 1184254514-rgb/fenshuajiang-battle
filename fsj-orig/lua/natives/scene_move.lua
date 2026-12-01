@@ -746,6 +746,37 @@ function Move.install(sim)
 		return unpack_values(result, 1, result.n)
 	end
 
+	local AI_LEFT = { [1] = 8, [2] = 4, [4] = 1, [8] = 2 }
+	local AI_RIGHT = { [1] = 4, [2] = 8, [4] = 2, [8] = 1 }
+	local AI_OPP = { [1] = 2, [2] = 1, [4] = 8, [8] = 4 }
+
+	local function ai_dir_clear(sc, p, d, avoid_self_trail)
+		local v = DIRS[d]
+		if not v then return false end
+		local cx, cy = trunc(p.__x / NODE), trunc(p.__y / NODE)
+		local nx, ny = cx + v[1], cy + v[2]
+		local idx = sim.cell(sc, nx, ny)
+		if not idx then return false end
+		if (unit_flag(sc, nx, ny) & 1) ~= 0 then return false end
+		if avoid_self_trail and (sc.__trail[idx] or 0) == p.__objectID
+			and (sc.__owner[idx] or 0) ~= (p.__manor and p.__manor.manorID or -1) then
+			return false
+		end
+		return true
+	end
+
+	local function pick_ai_escape_dir(sc, p)
+		local d0 = p.__dir or 2
+		local candidates = { AI_LEFT[d0], AI_RIGHT[d0], AI_OPP[d0], d0 }
+		for _, d in ipairs(candidates) do
+			if ai_dir_clear(sc, p, d, true) then return d end
+		end
+		for _, d in ipairs(candidates) do
+			if ai_dir_clear(sc, p, d, false) then return d end
+		end
+		return nil
+	end
+
 	local previous_step = sim.step_player
 	sim.step_player = function(sc, p, dtMs)
 		ensure(p)
@@ -761,6 +792,10 @@ function Move.install(sim)
 
 		if p.__alive and not p.__a_tracing and dtMs > EPS then
 			request_motion(sc, p, p.__dir, false)
+			if p.__ai and (p.__a_motion_speed or 0) <= 0 then
+				local escape = pick_ai_escape_dir(sc, p)
+				if escape then request_motion(sc, p, escape, true) end
+			end
 			local speed = p.__a_motion_speed or 0
 			local tx, ty = p.__a_motion_target_x, p.__a_motion_target_y
 			local activeMs = dtMs
@@ -782,6 +817,10 @@ function Move.install(sim)
 				and math.abs(p.__x - tx) <= EPS
 				and math.abs(p.__y - ty) <= EPS then
 				p.__a_motion_speed = 0
+				if p.__ai then
+					local escape = pick_ai_escape_dir(sc, p)
+					if escape then request_motion(sc, p, escape, true) end
+				end
 				sim.sync_player(p)
 			end
 		elseif p.__alive then

@@ -43,6 +43,7 @@ const SECTIONS: Dictionary = {
 static var _scenes: Dictionary = {}
 static var _shaders: Dictionary = {}
 static var _camera_mixers: Dictionary = {}
+static var _audio_cache: Dictionary = {}
 
 var simulation: EffectEval
 var context: Dictionary = {}
@@ -855,8 +856,19 @@ class RuntimeUnit extends Node3D:
 		if not path.begins_with("res://"):
 			path = "res://data/orig/" + path.trim_prefix("/")
 		var stream: AudioStream
-		if ResourceLoader.exists(path):
+		if EffectUnitsModel._audio_cache.has(path):
+			stream = EffectUnitsModel._audio_cache[path] as AudioStream
+		elif ResourceLoader.exists(path):
 			stream = ResourceLoader.load(path) as AudioStream
+			if stream != null:
+				EffectUnitsModel._audio_cache[path] = stream
+		elif path.to_lower().ends_with(".mp3") and FileAccess.file_exists(path):
+			var bytes := FileAccess.get_file_as_bytes(path)
+			if not bytes.is_empty():
+				var mp3 := AudioStreamMP3.new()
+				mp3.data = bytes
+				stream = mp3
+				EffectUnitsModel._audio_cache[path] = stream
 		if stream == null:
 			manager.warn_once(path, "missing or unimported audio: " + path)
 			_audio_finished = true
@@ -1250,7 +1262,7 @@ class ModelRig extends RefCounted:
 				if not manager.target_is(self, actor):
 					continue
 				var names: Variant = actor.p("submeshes", [])
-				if not (names is Array) or names.is_empty():
+				if not (names is Array) or names.is_empty() or (console != null and "all" in names):
 					_has_matching_material = true
 					break
 				for record in surfaces:
@@ -1285,7 +1297,7 @@ class ModelRig extends RefCounted:
 			var mesh_listeners: Array[RuntimeUnit] = []
 			for actor in listeners:
 				var names: Variant = actor.p("submeshes", [])
-				if names is Array and not names.is_empty():
+				if names is Array and not names.is_empty() and not (console != null and "all" in names):
 					if not source_name in names:
 						continue
 				mesh_listeners.append(actor)
@@ -1564,7 +1576,7 @@ static func model_shader(settings: Dictionary) -> Shader:
 	modes.append("blend_premul_alpha" if blend == "premul" else (
 		"blend_mix" if blend == "disabled" else "blend_" + blend
 	))
-	modes.append("depth_draw_always" if bool(settings["depth_write"]) else "depth_draw_never")
+	modes.append("depth_draw_opaque" if (bool(settings["depth_write"]) and blend != "disabled") else ("depth_draw_always" if bool(settings["depth_write"]) else "depth_draw_never"))
 	match cull:
 		BaseMaterial3D.CULL_DISABLED:
 			modes.append("cull_disabled")

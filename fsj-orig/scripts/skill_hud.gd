@@ -5,11 +5,14 @@ extends Control
 var host: LuaHost
 var _menu_layer: ColorRect
 var _home: Panel
+var _title: Label
 var _active: OptionButton
 var _passives: Array[OptionButton] = []
 var _description: Label
 var _active_ids: Array[int] = []
 var _passive_ids: Array[int] = []
+var _selected_level := 1
+var _passive_levels: Array = [1, 1, 1]
 var _catalog: Dictionary = {}
 var _poll_left := 0.0
 var _last_state := ""
@@ -37,7 +40,7 @@ func _ready() -> void:
 	add_child(_menu_layer)
 	_home = _panel(Vector2(444, 197), Vector2(392, 326))
 	_home.reparent(_menu_layer, false)
-	_label(_home, "技能配置  ·  Lv.1", Vector2(18, 9), Vector2(304, 31), 24)
+	_title = _label(_home, "技能配置  ·  Lv.1", Vector2(18, 9), Vector2(304, 31), 24)
 	var close := Button.new()
 	close.name = "CloseSkillMenuButton"
 	close.text = "×"
@@ -146,11 +149,12 @@ func _populate(data: Dictionary) -> void:
 
 func _on_active_selected(index: int) -> void:
 	if index >= 0 and index < _active_ids.size():
-		_action("SceneSkills.SetSelected(%d,1)" % _active_ids[index])
+		_action("SceneSkills.SetSelected(%d,%d)" % [_active_ids[index], _selected_level])
 
 func _on_passive_selected(slot: int, index: int) -> void:
 	if index >= 0 and index < _passive_ids.size():
-		_action("SceneSkills.SetPassive(%d,%d,1)" % [slot + 1, _passive_ids[index]])
+		var lv := int(_passive_levels[slot]) if slot < _passive_levels.size() else 1
+		_action("SceneSkills.SetPassive(%d,%d,%d)" % [slot + 1, _passive_ids[index], lv])
 
 func _action(code: String) -> void:
 	if host == null or host.lua == null: return
@@ -197,6 +201,12 @@ func _render(data: Dictionary) -> void:
 	if not _ready_catalog and not data.get("active", []).is_empty(): _populate(data)
 	_menu_layer.visible = bool(data.get("home", false)) and bool(data.get("menu_open", false))
 
+	_selected_level = clampi(int(data.get("selected_level", 1)), 1, 6)
+	var plevels = data.get("passive_levels", [1, 1, 1])
+	if plevels is Array:
+		_passive_levels = plevels
+	if _title != null:
+		_title.text = "技能配置  ·  " + ("满级" if _selected_level >= 6 else ("Lv.%d" % _selected_level))
 	var selected := int(data.get("selected", 3))
 	if selected in _active_ids: _active.select(_active_ids.find(selected))
 	var row: Dictionary = _catalog.get(selected, {})

@@ -76,14 +76,19 @@ function L.DropPeer(peer)
         p.__net_peer=nil; p.__net_loadout=nil
         p.__nick=p.__nick.."（AI接管）"
         p.__ai=SceneAI.Think
-        SceneAI.SetPlayerConfig(p,1)
+        local tier=math.max(1,math.min(8,math.floor(tonumber(sc.__match_rank_tier) or 1)))
+        local pool=SceneMatch and SceneMatch.AI_POOLS and SceneMatch.AI_POOLS[tier]
+        local ai_id=(pool and pool[((p.__objectID or 1)%#pool)+1]) or 1
+        if SceneSim and SceneSim.get_ai_cfg then p.__aiCfg=SceneSim.get_ai_cfg(ai_id) end
+        SceneAI.SetPlayerConfig(p,ai_id)
+        if SceneSkills and SceneSkills.SyncAIDifficulty then SceneSkills.SyncAIDifficulty(p) end
         SceneSim.sync_player(p)
     end end
 end
 local fields={"__x","__y","__dir","__alive","__nick","__equipID","__kills","__deaths",
     "__battle_kills","__battle_deaths","__progress_exp","__progress_level","__progress_serial","__last_death","__stats","__rhythm","__b_spt","__trail","__trailRevision","__skillID","__skill_level",
     "__skill_effects","__skill_cooldowns","__skill_mods","__skill_extra_speed","__skill_extra_until",
-    "__skill_passives","__skill_passive_levels","__killedBy","__net_peer",
+    "__skill_passives","__skill_passive_levels","__killedBy","__killedByID","__net_peer",
     "__skill_cast_serial","__skill_cast_effect","__skill_cast_at","__skill_cast_lifetime"}
 function L.Snapshot()
     local sc=scene()
@@ -131,9 +136,11 @@ function L.Apply(text,peer)
     local retracted={}
     for _,row in ipairs(data.players) do
         local p=sc.__players[row.id]
+        local was_alive=p and p.__alive or false
         if not p then
             p=sc:AddPlayer(row.id,{nickName=row.__nick,skillID=row.__skillID},CPos16:new(row.__x,row.__y),80)
             assert(p,"Replica allocation failed")
+            was_alive=false
         end
         if p.__alive and row.__alive and row.__trailRevision~=p.__trailRevision then
             local retained={}
@@ -141,6 +148,7 @@ function L.Apply(text,peer)
             for _,idx in ipairs(p.__trail or {}) do if not retained[idx] then retracted[#retracted+1]=idx end end
         end
         for _,key in ipairs(fields) do p[key]=row[key] end
+        row._was_alive=was_alive
         p.__ai=nil
         p.__skill_initialized=true
         p.__manor.manorID,p.__manor.colorID,p.__manor.count=row.manor,row.color,row.area
@@ -167,10 +175,43 @@ function L.Apply(text,peer)
     for _,row in ipairs(data.players) do
         local p=sc.__players[row.id]
         SceneSim.sync_player(p)
+        if not row.__alive and row._was_alive then
+            if p then p.__lan_vfx_active=false end
+            local clr_fn=Host.scene_view.clear_skill_vfx
+            if type(clr_fn)=="function" or type(clr_fn)=="userdata" then pcall(clr_fn,Host.scene_view,row.id) end
+        end
         Host.scene_view:set_player_skill_state(row.id,row.hidden,row.armor,row.camera)
         if row.__skill_cast_serial then
-            Host.scene_view:set_skill_cast(row.id,row.__skill_cast_serial,row.__skill_cast_effect,
-                math.max(0,data.time-(row.__skill_cast_at or 0)),row.__skill_cast_lifetime or 0)
+            local age_ms=math.max(0,data.time-(row.__skill_cast_at or 0))
+            local life_ms=tonumber(row.__skill_cast_lifetime) or 0
+            local rem_ms=life_ms>0 and math.max(0,life_ms-age_ms) or 0
+            Host.scene_view:set_skill_cast(row.id,row.__skill_cast_serial,row.__skill_cast_effect,age_ms,life_ms)
+            if p and p.__alive then
+                if row.__skill_cast_serial>(p.__lan_vfx_serial or 0) then
+                    p.__lan_vfx_serial=row.__skill_cast_serial
+                    local init_ms=life_ms>0 and rem_ms or 100
+                    if (life_ms<=0 and age_ms<800) or init_ms>0 then
+                        p.__lan_vfx_active=(life_ms>=1500)
+                        local vfx_fn=Host.scene_view.trigger_skill_vfx
+                        if type(vfx_fn)=="function" or type(vfx_fn)=="userdata" then
+                            pcall(vfx_fn,Host.scene_view,row.id,tonumber(row.__skillID) or 0,init_ms,"")
+                        end
+                    end
+                elseif p.__lan_vfx_active then
+                    if rem_ms>0 then
+                        local sync_fn=Host.scene_view.sync_skill_vfx_duration
+                        if type(sync_fn)=="function" or type(sync_fn)=="userdata" then
+                            pcall(sync_fn,Host.scene_view,row.id,rem_ms)
+                        end
+                    elseif life_ms>=1500 then
+                        p.__lan_vfx_active=false
+                        local clr_fn=Host.scene_view.clear_skill_vfx
+                        if type(clr_fn)=="function" or type(clr_fn)=="userdata" then
+                            pcall(clr_fn,Host.scene_view,row.id)
+                        end
+                    end
+                end
+            end
         end
     end
     local seen={}
@@ -185,7 +226,21 @@ function L.Apply(text,peer)
     for id in pairs(sc.__lan_items) do if not seen[id] then
         Host.scene_view:remove_item(id);sc.__lan_items[id]=nil
     end end
-    if director then Host.scene_view:set_area_ratio(director.__manor.count/(sc.__W*sc.__H)) end
+    if director then
+        Host.scene_view:set_area_ratio(director.__manor.count/(sc.__W*sc.__H))
+        local spectate_id = (not director.__alive and tonumber(director.__killedByID)) or 0
+        if spectate_id > 0 and sc.__players[spectate_id] and sc.__players[spectate_id].__alive then
+            local mk = Host.scene_view.set_killer_mark
+            if type(mk) == "function" or type(mk) == "userdata" then pcall(mk, Host.scene_view, spectate_id, true) end
+            if Host.scene_view.follow_id ~= spectate_id then Host.scene_view:set_follow(spectate_id) end
+        else
+            local mk = Host.scene_view.set_killer_mark
+            if type(mk) == "function" or type(mk) == "userdata" then pcall(mk, Host.scene_view, -1, false) end
+            if director.__alive and Host.scene_view.follow_id ~= director.__objectID then
+                Host.scene_view:set_follow(director.__objectID)
+            end
+        end
+    end
     if data.finished and not sc.__match_finished then SceneMatch.Finish(sc) end
     if data.finished and data.results then
         for _,row in ipairs(data.results) do row.director=director and row.objectID==director.__objectID or false end

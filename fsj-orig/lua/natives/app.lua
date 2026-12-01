@@ -152,6 +152,12 @@ local function create_native_wnd(self, res)
 	CGWnd.CreateFromRes(self, res, WrapWnd(Host:root_wnd()), 1)
 end
 CGameStart.__native_construct = function(self) create_native_wnd(self, "gui/cfg/fsj_denglu.gui") end
+local orig_gamestart_on_created = rawget(CGameStart, "OnCreated")
+function CGameStart:OnCreated()
+	if type(orig_gamestart_on_created) == "function" then orig_gamestart_on_created(self) end
+	local vip = self.GetDlgChild and self:GetDlgChild("B_huiyuan")
+	if vip and vip.ShowWnd then vip:ShowWnd(false) end
+end
 CGameMain.__native_construct = function(self) create_native_wnd(self, "gui/cfg/fsj_zjm.gui") end
 local gameStart, gameMain
 function CGameAppClient:GetGameStart()

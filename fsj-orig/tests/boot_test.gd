@@ -60,7 +60,8 @@ func _ready() -> void:
 func _dump(host: LuaHost) -> void:
 	var lst = host.lua.do_string("local t={} for k in pairs(MISSING_NATIVE) do t[#t+1]=k end table.sort(t) return table.concat(t, string.char(10))")
 	var f := FileAccess.open(ProjectSettings.globalize_path("res://").path_join("../mod-work/re/missing_natives.txt"), FileAccess.WRITE)
-	f.store_string(str(lst)); f.close()
+	if f != null:
+		f.store_string(str(lst)); f.close()
 	print("missing natives: ", str(lst).count(char(10)) + 1)
 
 func _dump_tree(n: Node, d: int) -> void:

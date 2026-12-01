@@ -1475,43 +1475,50 @@ local function ai_data()
 	return load_table("config/ai_equip_random.txt")
 end
 
+local AI_SKIN_POOL = { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 28, 29, 30, 31, 33, 34, 35 }
+local ai_skin_scenes = setmetatable({}, { __mode = "k" })
+local ai_skin_default = { by_id = {}, used = {}, cursor = 0, offset = math.random(0, #AI_SKIN_POOL - 1) }
+
 function CAIEquipConfig:GetAIEquipID(server_hours, ladder_star, object_id, flag)
-	local data = ai_data()
-	local hours = tonumber(server_hours) or 0
-	local star = tonumber(ladder_star) or 0
-	local selected
-	for _, row in ipairs(data and data.rows or {}) do
-		local min_hours = get_number(row, "nServerStartHours", 0)
-		local min_star = get_number(row, "nMinLadderStar", 0)
-		local max_star = get_number(row, "nMaxLadderStar", 999999)
-		if hours >= min_hours and star >= min_star and star <= max_star then
-			if not selected or min_hours >= get_number(selected, "nServerStartHours", 0) then
-				selected = row
+	local oid = math.floor(tonumber(object_id) or 0)
+	if oid > 0 then
+		local sc = g_App and g_App.__scene
+		local bucket
+		if sc then
+			bucket = ai_skin_scenes[sc]
+			if not bucket then
+				bucket = { by_id = {}, used = {}, cursor = 0, offset = math.random(0, #AI_SKIN_POOL - 1) }
+				local director = sc.m_pDirectorObj
+				if director and tonumber(director.__equipID) and tonumber(director.__equipID) > 0 then
+					bucket.used[tonumber(director.__equipID)] = true
+				end
+				ai_skin_scenes[sc] = bucket
+			end
+		else
+			bucket = ai_skin_default
+			if bucket.cursor >= #AI_SKIN_POOL then
+				bucket.by_id = {}
+				bucket.used = {}
+				bucket.cursor = 0
+				bucket.offset = math.random(0, #AI_SKIN_POOL - 1)
 			end
 		end
-	end
-	if not selected then selected = data and data.rows[1] end
-	if not selected then return 0 end
-
-	local choices, total = {}, 0
-	for i = 1, 10 do
-		local id = get_number(selected, "nEquipID" .. tostring(i), 0)
-		local weight = get_number(selected, "nMaybe" .. tostring(i), 0)
-		if id ~= 0 then
-			if weight <= 0 then weight = 1 end
-			total = total + weight
-			choices[#choices + 1] = { id = id, weight = weight }
+		if bucket.by_id[oid] then return bucket.by_id[oid] end
+		local picked
+		for i = 0, #AI_SKIN_POOL - 1 do
+			local cand = AI_SKIN_POOL[((oid * 7 + bucket.offset + bucket.cursor + i) % #AI_SKIN_POOL) + 1]
+			if not bucket.used[cand] then
+				picked = cand
+				break
+			end
 		end
+		picked = picked or AI_SKIN_POOL[((oid * 7 + bucket.offset) % #AI_SKIN_POOL) + 1]
+		bucket.by_id[oid] = picked
+		bucket.used[picked] = true
+		bucket.cursor = bucket.cursor + 1
+		return picked
 	end
-	if #choices == 0 then return 0 end
-
-	local seed = math.floor(tonumber(object_id) or (hours * 31 + star * 17))
-	local pick = (math.abs(seed) % total) + 1
-	for _, choice in ipairs(choices) do
-		pick = pick - choice.weight
-		if pick <= 0 then return choice.id end
-	end
-	return choices[1].id
+	return AI_SKIN_POOL[1]
 end
 
 local function player_level_data()

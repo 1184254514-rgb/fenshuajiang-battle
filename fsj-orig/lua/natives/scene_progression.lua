@@ -48,10 +48,14 @@ function P.Refresh(p)
  p.__progress_level=P.Row(p.__progress_exp).level
  p.__c_exp,p.__c_expOverride=p.__progress_exp,false
  local active=P.SkillLevel(p.__skillID,p.__progress_level)
+ if p.__ai and SceneSkills and type(SceneSkills.AIActiveFloor)=="function" then
+  active=math.max(active,SceneSkills.AIActiveFloor(p))
+ end
  local changed=p.__skill_level~=active
  p.__skill_level,p.m_nActiveSkillLevel=active,active
+ local pfloor=(p.__ai and SceneSkills and type(SceneSkills.AIPassiveFloor)=="function") and SceneSkills.AIPassiveFloor(p) or 0
  for i,id in ipairs(p.__skill_passives or {}) do
-  local lv=P.SkillLevel(id,p.__progress_level)
+  local lv=math.max(pfloor,P.SkillLevel(id,p.__progress_level))
   if p.__skill_passive_levels[i]~=lv then changed=true end
   p.__skill_passive_levels[i]=lv
  end
